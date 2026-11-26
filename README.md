@@ -49,14 +49,6 @@ and square roots are checked exactly. [HOW-IT-WORKS.md](HOW-IT-WORKS.md)
 describes the mathematics; [RUN-PROTOCOL.md](RUN-PROTOCOL.md) describes
 coordination and recovery for GNFS runs across hosts.
 
-## Limits
-
-The sieves are heuristic searches with finite attempts. An unresolved
-cofactor is printed as `<composite N>` and produces a nonzero exit status.
-Baillie–PSW reports probable primes rather than primality certificates;
-checking recomposition does not prove primality. Runtime and useful worker
-counts depend on the input, polynomial, parameters and hardware.
-
 ## References
 
 The algorithm modules identify their mathematical sources. Rump's

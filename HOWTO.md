@@ -42,6 +42,9 @@ The output is one `number: factors` line per input. `-e` prints repeated
 factors as powers. Decimal inputs may contain underscores as separators.
 With no arguments, the command reads integers from standard input.
 
+When `factor` cannot finish, it prints the factors it found, marks each
+unresolved part as `<composite N>`, and exits with a nonzero status.
+
 Use `-t` for elapsed time, `-v` for method selection, and `-p` for sieve
 progress. Select a method with `-m auto`, `-m rho`, `-m qs` or `-m nfs`.
 A forced method still performs common preprocessing but does not fall back
