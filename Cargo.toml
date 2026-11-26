@@ -21,7 +21,7 @@ name = "factor"
 path = "src/bin/factor.rs"
 
 [dependencies]
-# Builds use sibling paths; HOWTO.md records the revisions.
+# Builds use sibling paths; see HOWTO.md for setup.
 # Package rust-mp exports the library rump.
 rust-mp = { path = "../rump", version = "0.4" }
 # Generators, and the floating statistics in `entropy::math`. Package

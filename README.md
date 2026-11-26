@@ -13,14 +13,11 @@ Rust in the factoring crate and its selected rump/entropy configurations.
 
 ## Quick start
 
-Clone the three repositories side by side, at the dependency revisions
-listed in [HOWTO.md](HOWTO.md):
+Clone the three repositories side by side:
 
 ```sh
 git clone https://github.com/darrelllong/rump.git
-git -C rump checkout 7b1edbc1bd491555cc76f80df04671e72f11faf4
 git clone https://github.com/darrelllong/entropy.git
-git -C entropy checkout b2cc95a0a4aa7fe386356c1e43ebbbabc64bb335
 git clone https://github.com/darrelllong/slug-factory.git
 cd slug-factory
 cargo build --locked --release

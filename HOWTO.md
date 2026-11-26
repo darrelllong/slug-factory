@@ -12,14 +12,8 @@ parent/
   entropy/
 ```
 
-The reproducible dependency revisions for 0.3.0 are:
-
-| Repository | Package | Revision |
-|---|---|---|
-| rump | rust-mp 0.4.0 | `7b1edbc1bd491555cc76f80df04671e72f11faf4` |
-| entropy | rng-entropy 0.7.1 | `b2cc95a0a4aa7fe386356c1e43ebbbabc64bb335` |
-
-Use the clone commands in [README.md](README.md), then:
+Use the clone commands in [README.md](README.md), then build from the
+`slug-factory` directory:
 
 ```sh
 cargo build --locked --release
