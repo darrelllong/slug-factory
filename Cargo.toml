@@ -1,0 +1,38 @@
+[package]
+name = "factoring"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.89"
+license = "BSD-3-Clause"
+authors = ["Darrell Long"]
+description = "Integer factorization built on the rump multiprecision kernels."
+readme = "README.md"
+keywords = ["factorization", "number-theory", "quadratic-sieve", "gnfs", "cryptography"]
+categories = ["mathematics", "algorithms", "science"]
+repository = "https://github.com/darrelllong/slug-factory"
+documentation = "https://docs.rs/factoring"
+
+[lib]
+name = "factoring"
+path = "src/lib.rs"
+
+[[bin]]
+name = "factor"
+path = "src/bin/factor.rs"
+
+[dependencies]
+# Builds use sibling paths; HOWTO.md records the revisions.
+# Package rust-mp exports the library rump.
+rust-mp = { path = "../rump", version = "0.4" }
+# Generators, and the floating statistics in `entropy::math`. Package
+# `rng-entropy`, library `entropy`. With no default features it has no
+# dependencies at all: factoring chooses its pseudorandom maps with `Jsf64`
+# and keeps no secret, while the default `cryptography` feature carries
+# `cryptography-rs`, which turns on `rust-mp`'s `wipe` for every crate that
+# links rump beside it — Cargo builds one rump with the union of its
+# dependants' features — and wiping every limb of every `BigUint` on drop
+# cost about a tenth of a c90 run.
+rng-entropy = { path = "../entropy", version = "0.7", default-features = false }
+[profile.release]
+lto = true
+codegen-units = 1
