@@ -49,6 +49,33 @@ and square roots are checked exactly. [HOW-IT-WORKS.md](HOW-IT-WORKS.md)
 describes the mathematics; [RUN-PROTOCOL.md](RUN-PROTOCOL.md) describes
 coordination and recovery for GNFS runs across hosts.
 
+## Implementation limits
+
+The integer being factored uses multiprecision arithmetic. Within GNFS,
+lattice coordinates use signed 128-bit integers and relation primes use
+unsigned 64-bit integers. Lattice coordinate arithmetic is checked for
+overflow. In the RSA-155 run, coordinates were about 2^33 and the largest
+relation primes about 2^27, far below these limits.
+
+Relation positions in filtering and matrix column numbers use 32-bit
+indices, so both counts must stay below 2^32, about 4.3 billion. The solver
+uses machine-sized offsets into its sparse matrix; on a 64-bit machine,
+the total number of nonzero entries has no corresponding 32-bit limit.
+
+Relation records averaged about 207 bytes in a sample from RSA-155.
+Extrapolating the measured storage growth gives about 260 million relations
+for RSA-160, roughly one sixteenth of the index limit. At the recent growth
+of about 1.5 times as many relations per five digits, that limit would be
+reached near 195 digits. Extrapolating the measured CPU growth puts such a
+run at roughly 3½–4 weeks on two EPYC 7702 processors, averaging about 200
+busy hardware threads.
+
+The relation-count check happens during filtering, after the relations have
+been sieved and read. Exceeding it stops the run, and restarting with the
+same relations hits the same check. Before attempting runs near 200 digits,
+the relation and column indices throughout filtering and the solver would
+need to be widened to 64 bits, doubling the storage for those index arrays.
+
 ## References
 
 The algorithm modules identify their mathematical sources. Rump's
