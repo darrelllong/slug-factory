@@ -225,22 +225,31 @@ pub fn own_first(hosts: &[String]) -> Vec<String> {
     let own = std::process::Command::new("hostname")
         .output()
         .ok()
+        .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
+        .filter(|name| !name.trim().is_empty())
         .map_or_else(|| "local".to_owned(), |name| name.trim().to_owned());
     in_order(hosts, &own)
 }
 
 /// `hosts` with `own` first, each host once. A name is this host's when
-/// it is `own`, or one of the two is the other's first label, a host named
-/// short and fully qualified alike; two qualified names that share only a
-/// first label, `build.east` and `build.west`, are two hosts. A name given
+/// it is `own` or its short form. A short `own` also matches a single
+/// qualified name; multiple qualified matches are kept as distinct hosts.
+/// Two qualified names sharing only a first label are two hosts. A name given
 /// twice is one host, kept at its first place; an empty name is no host
 /// and is dropped.
 fn in_order(hosts: &[String], own: &str) -> Vec<String> {
     fn short(name: &str) -> &str {
         name.split('.').next().unwrap_or(name)
     }
-    let mine = |name: &str| name == own || name == short(own) || own == short(name);
+    let mut qualified = hosts
+        .iter()
+        .filter(|name| short(name) == own && name.as_str() != own);
+    let qualified = qualified
+        .next()
+        .filter(|first| qualified.all(|name| name == *first))
+        .map_or(own, String::as_str);
+    let mine = |name: &str| name == qualified || name == short(qualified);
     let first = hosts
         .iter()
         .find(|name| mine(name))
@@ -398,6 +407,12 @@ fn open_files_suffice(hosts: usize, threads: usize, allowed: Option<u64>) -> Res
 }
 
 fn drive(mut store: Directory, mut setup: Setup<'_>) -> Result<Option<String>, RunError> {
+    if let Phase::Answered(line) = &store.state().phase {
+        return Ok(Some(line.clone()));
+    }
+    for host in &setup.hosts {
+        super::attempts::host_name(host)?;
+    }
     // Before anything is taken: a session that cannot open its pipes
     // fails at every poll, and the run would go on without its host.
     open_files_suffice(
@@ -476,9 +491,9 @@ fn drive(mut store: Directory, mut setup: Setup<'_>) -> Result<Option<String>, R
                 // open may be writing still, with no session to wait on,
                 // and one whose transport ended without its status may be
                 // too; the bulk stays for either.
+                let open = coordinator.unknown_writers();
+                let lost = hosts.quiesce();
                 if !setup.keep {
-                    let open = coordinator.unknown_writers();
-                    let lost = hosts.quiesce();
                     if open.is_empty() && lost.is_empty() {
                         // The answer is kept whatever could not be removed.
                         if let Err(error) = store.retire_bulk() {
@@ -519,7 +534,7 @@ fn drive(mut store: Directory, mut setup: Setup<'_>) -> Result<Option<String>, R
             match control.wait(slice) {
                 Some(Request::Stop) if !stopping => {
                     stopping = true;
-                    coordinator.stop(&mut hosts);
+                    coordinator.stop(&mut hosts, started.elapsed());
                 }
                 Some(Request::Stop) => {}
                 Some(Request::Status(mut stream)) => {
@@ -684,6 +699,15 @@ mod tests {
             in_order(&names(&["build.east", "build.west"]), "build.north"),
             names(&["build.north", "build.east", "build.west"]),
             "a shared first label is not one host"
+        );
+        assert_eq!(
+            in_order(&names(&["build", "build.east", "build.west"]), "build"),
+            names(&["build", "build.east", "build.west"]),
+            "an ambiguous short name cannot identify a qualified host"
+        );
+        assert_eq!(
+            in_order(&names(&["build.east", "build.west"]), "build"),
+            names(&["build", "build.east", "build.west"])
         );
         assert_eq!(
             in_order(&names(&["a", "b", "a", "", "b"]), "here"),

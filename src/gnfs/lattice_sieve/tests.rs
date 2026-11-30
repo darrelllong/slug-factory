@@ -331,6 +331,7 @@ fn steps_prepared_together_are_the_steps_found_alone() {
 /// overflow. These synthetic bases exercise arithmetic, not q reduction.
 #[test]
 fn stride_forms_agree_at_word_boundaries() {
+    use rump::BigInt;
     let edge = i128::from(i64::MAX);
     let vectors = [
         (0, 0),
@@ -343,15 +344,22 @@ fn stride_forms_agree_at_word_boundaries() {
         (edge + 1, 1),
         (1, -edge - 2),
         ((1 << 70) + 1, -(1 << 70)),
+        (i128::MIN, 1),
+        (i128::MAX, i128::MIN),
     ];
     for u in vectors {
         let lattice = QLattice {
             u,
-            v: (-u.1, u.0),
+            v: (u.1, u.0),
             q: 3,
             root: 0,
         };
-        for (modulus, root) in [(97, 3), (97, 97), (1 << 24, (1 << 22) + 1)] {
+        for (modulus, root) in [
+            (97, 3),
+            (97, 97),
+            (1 << 24, (1 << 22) + 1),
+            (1 << 62, (1 << 61) + 1),
+        ] {
             for reversed in [false, true] {
                 let stride = if reversed {
                     Stride::reversed(&lattice, modulus, root, 1)
@@ -360,18 +368,24 @@ fn stride_forms_agree_at_word_boundaries() {
                 };
                 for j in -5..=5 {
                     for i in -8..=8 {
-                        let a = i128::from(i) * lattice.u.0 + i128::from(j) * lattice.v.0;
-                        let b = i128::from(i) * lattice.u.1 + i128::from(j) * lattice.v.1;
+                        let coordinate = |u, v| {
+                            BigInt::from_i128(u)
+                                .mul(&BigInt::from_i64(i))
+                                .add(&BigInt::from_i128(v).mul(&BigInt::from_i64(j)))
+                        };
+                        let a = coordinate(lattice.u.0, lattice.v.0);
+                        let b = coordinate(lattice.u.1, lattice.v.1);
+                        let root_word = BigInt::from_i128(i128::from(root));
                         let form = if reversed {
-                            b - i128::from(root) * a
+                            b.sub(&root_word.mul(&a))
                         } else if polynomial_pair::is_projective(modulus, root) {
                             b
                         } else {
-                            a - i128::from(root) * b
+                            a.sub(&root_word.mul(&b))
                         };
                         assert_eq!(
                             stride.hits((i + 8) as usize, 8, j),
-                            form.rem_euclid(i128::from(modulus)) == 0,
+                            form.rem_euclid(&BigUint::from_u64(modulus)).is_zero(),
                             "{lattice:?}, modulus {modulus}, root {root}, reversed {reversed}, ({i}, {j})"
                         );
                     }
@@ -1360,4 +1374,60 @@ fn points_normalise_to_positive_b() {
             assert!(b >= 0, "b must be normalised non-negative");
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "stride modulus exceeds i64")]
+fn a_prime_power_outside_the_stride_word_is_refused() {
+    let lattice = QLattice {
+        u: (1, 0),
+        v: (0, 1),
+        q: 3,
+        root: 0,
+    };
+    let _ = Stride::with_weight(&lattice, 1 << 63, 1, 1, NO_HINT);
+}
+
+#[test]
+#[should_panic(expected = "row stride residue exceeds u32")]
+fn a_row_residue_that_would_truncate_to_zero_is_refused() {
+    let stride = Stride {
+        modulus: 3_i64.pow(21),
+        step: 1 << 32,
+        weight: 1,
+        index: NO_HINT,
+        degenerate: true,
+        row_period: 1,
+    };
+    split_by_reach(
+        std::iter::once(stride),
+        16,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+}
+
+#[test]
+fn row_residues_fit_at_the_endpoint_and_wide_walks_remain_available() {
+    let stride = Stride {
+        modulus: 1 << 32,
+        step: (1 << 32) - 1,
+        weight: 1,
+        index: NO_HINT,
+        degenerate: true,
+        row_period: 1,
+    };
+    let (mut row, mut walked) = (Vec::new(), Vec::new());
+    split_by_reach(std::iter::once(stride), 16, &mut row, &mut walked);
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].standing_at(8, 1), u32::MAX);
+    assert!(walked.is_empty());
+
+    let mut stride = row.pop().unwrap();
+    stride.modulus = 1 << 40;
+    stride.step = 1;
+    stride.degenerate = false;
+    split_by_reach(std::iter::once(stride), 16, &mut row, &mut walked);
+    assert!(row.is_empty());
+    assert_eq!(walked.len(), 1);
 }

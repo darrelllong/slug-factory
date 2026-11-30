@@ -1052,10 +1052,20 @@ fn sieve_by_protocol(
                     },
                     observer,
                 )?;
-                Some(format!(
-                    "{}\n",
-                    crate::run::plan::plan_settings(&chosen).join("\n")
-                ))
+                let mut settings = crate::run::plan::plan_settings(&chosen);
+                if let Some(roots) = options.sieve_overrides.roots {
+                    settings.push(format!("roots={roots}"));
+                }
+                if let Some(solver) = options.sieve_overrides.solver {
+                    settings.push(format!(
+                        "solver={}",
+                        match solver {
+                            crate::algorithms::number_field_sieve::Solver::Lanczos => "lanczos",
+                            crate::algorithms::number_field_sieve::Solver::Wiedemann => "wiedemann",
+                        }
+                    ));
+                }
+                Some(format!("{}\n", settings.join("\n")))
             }),
         )?,
         // Settings are of a pair: a run on its own search has none to go by.
@@ -1069,14 +1079,13 @@ fn sieve_by_protocol(
     let setup = Setup {
         observer,
         hosts,
-        ssh: if run.ssh.is_empty() {
-            vec!["ssh".to_owned()]
-        } else {
-            run.ssh.clone()
-        },
+        ssh: run.ssh.clone(),
         factor: if run.factor.is_empty() {
             let this = std::env::current_exe().unwrap_or_else(|_| "factor".into());
-            format!("{REMOTE_PRIORITY} {}", this.display())
+            format!(
+                "{REMOTE_PRIORITY} {}",
+                crate::run::session::shell_word(&this.to_string_lossy())
+            )
         } else {
             run.factor.clone()
         },

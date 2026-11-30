@@ -1155,6 +1155,10 @@ fn split_by_reach(
                 && rump::number_theory::gcd_u64(stride.step as u64, stride.modulus as u64)
                     >= width as u64)
         {
+            assert!(
+                u32::try_from(stride.modulus - 1).is_ok(),
+                "row stride residue exceeds u32"
+            );
             row.push(stride);
         } else {
             walked.push(stride);

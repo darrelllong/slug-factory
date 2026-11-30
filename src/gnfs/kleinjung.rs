@@ -79,7 +79,7 @@ impl SearchParameters {
     /// a degree the rotation terms fit under, a leading step of one or
     /// more, else the leading coefficients never end, a range with its
     /// smallest coefficient at most its largest and the largest within
-    /// `i64`, which the expansion takes it in, a band from two, and at
+    /// `i64`, which the expansion takes it in, a band from three, and at
     /// least one special prime.
     ///
     /// # Errors
@@ -104,8 +104,17 @@ impl SearchParameters {
                 self.leading_max
             ));
         }
-        if self.prime_bound < 2 {
-            return Err(format!("a band from {} holds no prime", self.prime_bound));
+        let last_leading = self.leading_max / self.leading_step * self.leading_step;
+        if last_leading >= self.leading_min
+            && last_leading.checked_mul(self.degree as u64).is_none()
+        {
+            return Err("degree times leading coefficient is past u64".to_owned());
+        }
+        if self.prime_bound < 3 {
+            return Err(format!(
+                "the search's prime band must start at 3 or above, not {}",
+                self.prime_bound
+            ));
         }
         if self.prime_bound > PRIME_LIMIT / 2 {
             return Err(format!(
@@ -196,11 +205,9 @@ impl SearchParameters {
     /// (`blocks_of_special_primes_partition_the_search`).
     #[must_use]
     pub fn expected_a_special(&self) -> f64 {
-        let leadings = (1..)
-            .map(|k| k * self.leading_step.max(1))
-            .take_while(|&a| a <= self.leading_max)
-            .filter(|&a| a >= self.leading_min)
-            .count();
+        let step = self.leading_step.max(1);
+        let leadings =
+            (self.leading_max / step).saturating_sub(self.leading_min.saturating_sub(1) / step);
         let a_leading: f64 = rump::number_theory::primes_below(2 * self.prime_bound)
             .into_iter()
             .filter(|&p| p >= self.prime_bound)
@@ -1139,7 +1146,21 @@ mod tests {
             ),
             (
                 SearchParameters {
+                    leading_max: i64::MAX as u64,
+                    ..good
+                },
+                "degree times leading",
+            ),
+            (
+                SearchParameters {
                     prime_bound: 1,
+                    ..good
+                },
+                "prime",
+            ),
+            (
+                SearchParameters {
+                    prime_bound: 2,
                     ..good
                 },
                 "prime",
@@ -1177,6 +1198,57 @@ mod tests {
             assert!(why.contains(what), "{why}");
             assert!(Search::new(&n, bad, yardstick(), Parallelism::Available, &|| false).is_err());
         }
+    }
+
+    #[test]
+    fn leading_counts_match_positive_multiples() {
+        let schedule = SearchParameters::for_digits(70);
+        let mut one = schedule;
+        one.leading_min = 1;
+        one.leading_max = 1;
+        one.leading_step = 1;
+        let per_leading = one.expected_a_special();
+        for step in [0u64, 1, 2, 7] {
+            for lower in [0u64, 1, 2, 8, 20] {
+                for upper in [0u64, 1, 2, 8, 20] {
+                    let mut parameters = schedule;
+                    parameters.leading_step = step;
+                    parameters.leading_min = lower;
+                    parameters.leading_max = upper;
+                    let expected = (1..=upper)
+                        .filter(|a| *a >= lower && *a % step.max(1) == 0)
+                        .count();
+                    assert_eq!(
+                        parameters.expected_a_special(),
+                        expected as f64 * per_leading
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_leading_product_bound_applies_only_to_searched_coefficients() {
+        let parameters = SearchParameters {
+            degree: 4,
+            leading_step: (1 << 62) - 1,
+            leading_max: 1 << 62,
+            prime_bound: 3,
+            special_primes: 1,
+            ..SearchParameters::for_digits(70)
+        };
+        assert_eq!(parameters.check(), Ok(()));
+        let overflowing = SearchParameters {
+            leading_step: 1 << 62,
+            ..parameters
+        };
+        assert!(overflowing.check().is_err());
+        let empty = SearchParameters {
+            leading_min: (1 << 62) + 1,
+            leading_max: (1 << 62) + 1,
+            ..overflowing
+        };
+        assert_eq!(empty.check(), Ok(()));
     }
 
     /// The special primes a search can take in all are there to take:

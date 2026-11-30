@@ -482,3 +482,72 @@ fn a_forecast_past_a_u64_is_never_due() {
     assert_eq!(run.ask.predicted, u64::MAX);
     assert_eq!(run.phase, Phase::Sieving);
 }
+
+#[test]
+fn given_and_assigned_hosts_are_single_safe_path_components() {
+    for host in [
+        "",
+        "a\n",
+        " a",
+        "a b",
+        ".",
+        "..",
+        "a/b",
+        "-oProxyCommand=x",
+        "a\0b",
+    ] {
+        let given = Line::Given {
+            seconds: 0.0,
+            host: host.to_owned(),
+            bytes: 0,
+        };
+        assert!(after(&[run_line()], given).is_err(), "given {host:?}");
+        let assigned = Line::Assigned {
+            attempt: 1,
+            host: host.to_owned(),
+            room: 0,
+            job: Job {
+                kind: Kind::Race,
+                over: 0,
+            },
+        };
+        assert!(after(&[run_line()], assigned).is_err(), "assigned {host:?}");
+    }
+}
+
+#[test]
+fn an_answer_cannot_inject_another_journal_line() {
+    let mut lines = legal();
+    lines.pop();
+    for line in [
+        "\n91: 7 13",
+        "91: 7 13\n",
+        "91: 7 13\naborted",
+        "91: 7 13\r",
+    ] {
+        assert!(after(
+            &lines,
+            Line::Answer {
+                attempt: 4,
+                seconds: 1.0,
+                line: line.into()
+            }
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn a_given_plan_cannot_replace_work_already_started() {
+    let mut run =
+        Run::fold(&[run_line(), assigned(1, Kind::Search { lo: 0, hi: 100 }, 0)]).unwrap();
+    let before = run.clone();
+    assert!(run
+        .apply(&Line::Given {
+            seconds: 0.0,
+            host: "a".to_owned(),
+            bytes: 1,
+        })
+        .is_err());
+    assert_eq!(run, before);
+}

@@ -3,7 +3,7 @@
 ![A banana slug splitting into smaller banana slugs](assets/banana-slugs.png)
 
 Integer factorization in Rust. Slug Factory provides the `factor` command
-and the `factoring` library. Version **0.3.0** requires Rust 1.89 or later
+and the `factoring` library. Version **0.3.1** requires Rust 1.89 or later
 and uses [rump](https://github.com/darrelllong/rump) for multiprecision
 arithmetic and [entropy](https://github.com/darrelllong/entropy) for
 pseudorandom generators and probability functions.
@@ -53,7 +53,7 @@ coordination and recovery for GNFS runs across hosts.
 
 The integer being factored uses multiprecision arithmetic. Within GNFS,
 lattice coordinates use signed 128-bit integers and relation primes use
-unsigned 64-bit integers. Lattice coordinate arithmetic is checked for
+unsigned 64-bit integers. Each lattice's region corners are checked for
 overflow. In the RSA-155 run, coordinates were about 2^33 and the largest
 relation primes about 2^27, far below these limits.
 
@@ -62,13 +62,10 @@ indices, so both counts must stay below 2^32, about 4.3 billion. The solver
 uses machine-sized offsets into its sparse matrix; on a 64-bit machine,
 the total number of nonzero entries has no corresponding 32-bit limit.
 
-Relation records averaged about 207 bytes in a sample from RSA-155.
-Extrapolating the measured storage growth gives about 260 million relations
-for RSA-160, roughly one sixteenth of the index limit. At the recent growth
-of about 1.5 times as many relations per five digits, that limit would be
-reached near 195 digits. Extrapolating the measured CPU growth puts such a
-run at roughly 3½–4 weeks on two EPYC 7702 processors, averaging about 200
-busy hardware threads.
+The completed RSA-160 run collected 166,210,346 relation records in 35.4 GB.
+After duplicate removal, 122,033,901 relations entered filtering, about one
+thirty-fifth of the relation-index limit. The run took 17 hours 35 minutes
+on two EPYC 7702 processors and peaked at 241 GiB of resident memory.
 
 The relation-count check happens during filtering, after the relations have
 been sieved and read. Exceeding it stops the run, and restarting with the
@@ -107,7 +104,8 @@ and Baillie–PSW.
 - S. Contini, *Factoring integers with the self-initializing quadratic sieve*,
   M.Sc. thesis, University of Georgia, 1997. The families in
   `qs/polynomial_family.rs`: `A` a product of base primes, `B = Σ ±H_j`, and
-  the roots of each later polynomial derived from the last by Gray code.
+  the sign patterns in Gray-code order. Each member's roots are built
+  independently from precomputed sign steps, allowing parallel construction.
 - The multiplier is Silverman's eq. (18), p. 335, a modified form of the
   Knuth–Schroeppel function; Schroeppel's half is unpublished correspondence
   of the late 1970s, as Pomerance records in *A Tale of Two Sieves*. The

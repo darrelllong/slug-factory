@@ -479,11 +479,14 @@ impl Singular {
     pub(super) fn of(boundary: &BoundaryMean, g: &PolyZ) -> Self {
         let mut parts = boundary.real_parts().to_vec();
         if let [constant, slope] = g.coefficients() {
-            // A linear side's root, `−constant/slope`, without a search.
-            parts.push((
-                constant.magnitude().ln_approx() - slope.magnitude().ln_approx(),
-                constant.sign() == slope.sign(),
-            ));
+            // A linear root is −constant/slope. At zero its log-radius is
+            // −∞, giving the direction π/2 in `angles` without ln(0).
+            let ln_radius = if constant.is_zero() {
+                f64::NEG_INFINITY
+            } else {
+                constant.magnitude().ln_approx() - slope.magnitude().ln_approx()
+            };
+            parts.push((ln_radius, constant.sign() == slope.sign()));
         } else if let Some(other) = BoundaryMean::of(g) {
             parts.extend_from_slice(other.real_parts());
         }
@@ -1094,6 +1097,23 @@ mod tests {
                 "at {factor} of the best skew: {e} against {converged}"
             );
         }
+    }
+
+    #[test]
+    fn a_linear_root_at_zero_keeps_its_singular_direction() {
+        let f = PolyZ::from_i64_slice(&[-2, 0, 1]);
+        let g = PolyZ::from_i64_slice(&[0, 1]);
+        let boundary = BoundaryMean::of(&f).expect("roots");
+        let singular = Singular::of(&boundary, &g);
+        assert!(singular
+            .0
+            .iter()
+            .any(|&(radius, _)| radius == f64::NEG_INFINITY));
+        let angles = singular.angles(0.0);
+        assert!(angles
+            .iter()
+            .all(|&(angle, weight)| angle.is_finite() && weight.is_finite()));
+        assert!((angles.iter().map(|&(_, weight)| weight).sum::<f64>() - 1.0).abs() < 1e-12);
     }
 
     /// With no non-centrality the sum is its first term, the central

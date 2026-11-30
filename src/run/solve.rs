@@ -598,7 +598,9 @@ fn write_dependency(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
         _ => {}
     }
-    let mut out = io::BufWriter::new(std::fs::File::create(&path).map_err(failed)?);
+    // Batch dependency text into one-MiB writes for shared filesystems.
+    let mut out =
+        io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&path).map_err(failed)?);
     let written = (|| {
         let mut line = String::new();
         for (a, b) in pairs {

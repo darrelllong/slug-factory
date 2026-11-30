@@ -523,3 +523,84 @@ fn a_failed_restore_holds_the_journal() {
     assert_eq!(*Directory::resume(&root).expect("reads").state(), live);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_missing_zero_byte_output_cannot_be_committed() {
+    let root = scratch("missing-empty");
+    let store = Directory::start(&root, "91", LANCZOS).expect("start");
+    std::fs::create_dir_all(root.join("workers/a/1")).expect("parent");
+    assert!(store.check("a", 1, 0).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn publication_before_worker_cleanup_survives_reconnect() {
+    let root = scratch("publish-reconnect");
+    let mut store = Directory::start(&root, "91", LANCZOS).expect("start");
+    let attempts = attempts::Attempts::open(&root, "a").expect("worker");
+    left(&root, 1, "1,2:3\n");
+    let header = Header {
+        run: store.state().id.unwrap(),
+        n: "91".into(),
+        attempt: 1,
+        job: sieve(),
+        host: "a".into(),
+        seconds: 1.0,
+        lines: 1,
+    };
+    attempts.complete(&header).expect("complete");
+    std::fs::rename(attempts.out(1), root.join("outputs/1")).expect("publication interrupted");
+    assert_eq!(attempts.held().expect("reconnect"), vec![(header, 6)]);
+    store.publish("a", 1).expect("finish publication");
+    assert!(attempts.held().expect("reconnect after cleanup").is_empty());
+    assert_eq!(
+        std::fs::read(root.join("outputs/1/out.rel")).unwrap(),
+        b"1,2:3\n"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_invalid_run_leaves_no_store_names() {
+    let root = scratch("invalid-run");
+    for (n, solver) in [
+        ("91", Solver::Wiedemann { slices: 0 }),
+        ("not-a-number", LANCZOS),
+    ] {
+        assert!(Directory::start(&root, n, solver).is_err());
+        assert!(!root.exists());
+    }
+}
+
+#[test]
+fn a_torn_utf8_tail_does_not_hide_the_run_identity() {
+    let root = scratch("identity-tail");
+    let store = Directory::start(&root, "91", LANCZOS).expect("started");
+    let id = store.state().id.unwrap();
+    drop(store);
+    OpenOptions::new()
+        .append(true)
+        .open(root.join(JOURNAL))
+        .unwrap()
+        .write_all(&[b'e', 0xc3])
+        .unwrap();
+    assert_eq!(identity_at(&root).unwrap(), id);
+    assert_eq!(Directory::resume(&root).unwrap().state().id, Some(id));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_rejected_journal_keeps_its_torn_tail() {
+    for bad in ["nonsense\n", "taken 99\n"] {
+        let root = scratch("rejected-tail");
+        drop(Directory::start(&root, "91", LANCZOS).unwrap());
+        let path = root.join(JOURNAL);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(bad.as_bytes());
+        bytes.extend_from_slice(b"unfinished");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(Directory::resume(&root).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

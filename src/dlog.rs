@@ -125,8 +125,8 @@ fn scheduled_bound(bits: u64) -> u64 {
 /// Why a run found no logarithm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiscreteLogError {
-    /// `p` is not an odd prime above three, or `ℓ` does not divide `p − 1`,
-    /// or `g` is not of order `ℓ`, or `h` is outside the group `g` generates.
+    /// `p` is not a safe prime above three, `g` is not a primitive root,
+    /// `h` is not a nonzero residue below `p`, or the factor base is empty.
     Inputs,
     /// The random search tried [`DiscreteLogOptions::attempts`] exponents in a
     /// phase without finding enough smooth values. That is what was
@@ -147,7 +147,10 @@ pub enum DiscreteLogError {
 impl std::fmt::Display for DiscreteLogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Inputs => write!(f, "p, l, g and h are not a group and an element of it"),
+            Self::Inputs => write!(
+                f,
+                "p, g and h are not a safe-prime group and an element of it"
+            ),
             Self::NoRelations => write!(
                 f,
                 "the attempts ran out before enough smooth values were found"
@@ -277,6 +280,7 @@ fn base_logarithms(
     let field = rump::gfp::Field::new(order.clone()).ok_or(DiscreteLogError::Inputs)?;
     let mut rows: Vec<Vec<(u32, i64)>> = Vec::new();
     let mut tried = 0usize;
+    let exponent_bound = relation_exponent_bound(&p.sub(&BigUint::one()));
 
     // Collect, prune, solve; if the core will not span, collect more. The
     // first pass asks for a little over the columns, which is enough once
@@ -293,7 +297,7 @@ fn base_logarithms(
                     .ok_or(DiscreteLogError::NoRelations);
             }
             tried += 1;
-            let e = random_exponent(&relation_exponent_bound(order), rng);
+            let e = random_exponent(&exponent_bound, rng);
             let value = mod_pow(g, &e, p);
             let Some(exponents) = factor_over(&value, base) else {
                 continue;
@@ -570,8 +574,9 @@ fn target_logarithm(
     rng: &mut dyn RandomSource,
 ) -> Result<BigUint, DiscreteLogError> {
     let field = rump::gfp::Field::new(order.clone()).ok_or(DiscreteLogError::Inputs)?;
+    let group_order = p.sub(&BigUint::one());
     for _ in 0..options.attempts {
-        let s = random_exponent(order, rng);
+        let s = random_exponent(&group_order, rng);
         let value = h.mul(&mod_pow(g, &s, p)).rem(p);
         let Some(exponents) = factor_over(&value, base) else {
             continue;
@@ -932,6 +937,24 @@ mod tests {
         // g^q = −1 for a primitive root of a safe prime, which is where the
         // two candidates for a logarithm modulo 2q come from.
         assert_eq!(mod_pow(&g, &q, &p), p.sub(&BigUint::one()));
+    }
+
+    #[test]
+    fn small_safe_prime_groups_sample_both_halves() {
+        for (prime, generator) in [(5, 3), (7, 3), (11, 2), (23, 5)] {
+            let p = BigUint::from_u64(prime);
+            let g = BigUint::from_u64(generator);
+            let options = DiscreteLogOptions {
+                attempts: 128,
+                ..DiscreteLogOptions::default()
+            };
+            for exponent in 0..prime - 1 {
+                let x = BigUint::from_u64(exponent);
+                let h = mod_pow(&g, &x, &p);
+                let got = discrete_log(&p, &g, &h, &options, &mut rng());
+                assert_eq!(got, Ok(x), "p={prime}, g={generator}, exponent={exponent}");
+            }
+        }
     }
 
     #[test]

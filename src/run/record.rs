@@ -635,7 +635,10 @@ pub fn answer_line(n: &BigUint, parts: &[BigUint]) -> String {
 /// The parts an answer holds, if it is `n: a b ...` with two or more
 /// proper parts whose product is `n`. Whether a part is prime is not said.
 pub fn kept_parts(text: &str, n: &BigUint) -> Option<Vec<BigUint>> {
-    let line = text.lines().next()?.trim();
+    let line = text.trim();
+    if line.contains(['\n', '\r']) {
+        return None;
+    }
     let (number, factors) = line.split_once(':')?;
     if number.parse::<BigUint>().ok()? != *n {
         return None;
@@ -648,6 +651,9 @@ pub fn kept_parts(text: &str, n: &BigUint) -> Option<Vec<BigUint>> {
             return None;
         }
         product = product.mul(&factor);
+        if product > *n {
+            return None;
+        }
         parts.push(factor);
     }
     (product == *n && parts.len() >= 2).then_some(parts)
@@ -675,6 +681,9 @@ mod tests {
             "8051: 8051\n",
             "8052: 83 97\n",
             "8051: 83 x\n",
+            "8051: 83 97\naborted",
+            "8051: 83 97\ranswer",
+            "8051: 83 97 97 97 97\n",
         ] {
             assert_eq!(kept_parts(wrong, &n), None, "`{wrong}` was believed");
         }

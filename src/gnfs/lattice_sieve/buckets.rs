@@ -341,7 +341,14 @@ impl<L: Linear> BlockBuckets<L> {
     /// is given back here, at the next lattice's size: a worker's scratch
     /// stays what [`super::scratch_bytes`] states.
     pub(super) fn make_room(&mut self) {
-        let room = self.cursors.len() * self.capacity;
+        // A cursor packs its end in the high 32 bits of a u64. The total
+        // capacity must fit there, on construction and after growth.
+        let room = self
+            .cursors
+            .len()
+            .checked_mul(self.capacity)
+            .filter(|&room| room <= u32::MAX as usize)
+            .expect("bucket offsets: a strip cursor packs the strips' capacity in thirty-two bits");
         if self.store.len() != room {
             self.store.resize(room, Hit(0));
             self.store.shrink_to(room);

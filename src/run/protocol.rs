@@ -250,7 +250,8 @@ impl Coordinator {
     }
 
     /// `stop`: said to every session; the run ends when all have ended.
-    pub fn stop(&mut self, sessions: &mut dyn Sessions) {
+    pub fn stop(&mut self, sessions: &mut dyn Sessions, now: Duration) {
+        self.now = now;
         self.live.stopping = true;
         for host in self.live.order.clone() {
             let state = self.live.hosts.get_mut(&host).expect("a host of the run");
@@ -384,7 +385,10 @@ impl Coordinator {
                 self.release(&host, attempt, store, sessions)?;
             }
             Action::Commit(line) => {
-                self.commit(store, &line)?;
+                // An earlier report can have already decided the attempt.
+                if self.run.admits(&line).is_ok() {
+                    self.commit(store, &line)?;
+                }
                 self.live.reports.pop_front();
             }
             Action::Plan { attempt } => {

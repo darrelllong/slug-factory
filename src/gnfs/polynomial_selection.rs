@@ -113,13 +113,15 @@ impl Selection {
         if let Some(bound) = overrides.search_prime_bound {
             parameters.prime_bound = bound;
         }
-        // The first block is of the search as the overrides leave it, a
-        // slice's own leading coefficients among them, unless it is named.
-        parameters.special_primes = overrides
-            .search_special_primes
-            .unwrap_or_else(|| parameters.first_block());
+        parameters.degree = overrides.search_degree.unwrap_or(parameters.degree);
         if let Some(first) = overrides.search_special_first {
             parameters.special_first = first;
+        }
+        // Validate the overrides before enumerating primes for the default block.
+        parameters.special_primes = overrides.search_special_primes.unwrap_or(1);
+        parameters.check()?;
+        if overrides.search_special_primes.is_none() {
+            parameters.special_primes = parameters.first_block();
         }
         // The size's degree, or both neighbours where the size sits between
         // two, each searched in full. A caller's degree is searched alone.
@@ -155,16 +157,28 @@ impl Selection {
         workers: crate::Parallelism,
         called_off: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), String> {
-        for (parameters, searches) in &mut self.degrees {
-            parameters.special_first += parameters.special_primes;
-            parameters.special_primes = count;
-            searches.push(super::kleinjung::Search::new(
-                &self.n,
-                *parameters,
-                self.yardstick,
-                workers,
-                called_off,
-            )?);
+        let added = self
+            .degrees
+            .iter()
+            .map(|(parameters, _)| {
+                let parameters = super::kleinjung::SearchParameters {
+                    special_first: parameters.special_first + parameters.special_primes,
+                    special_primes: count,
+                    ..*parameters
+                };
+                super::kleinjung::Search::new(
+                    &self.n,
+                    parameters,
+                    self.yardstick,
+                    workers,
+                    called_off,
+                )
+                .map(|search| (parameters, search))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        for ((parameters, searches), (next, search)) in self.degrees.iter_mut().zip(added) {
+            *parameters = next;
+            searches.push(search);
         }
         Ok(())
     }
@@ -946,5 +960,84 @@ mod tests {
         assert!(!is_worth_sieving(&parse("1000006000009")), "square");
         assert!(!is_worth_sieving(&BigUint::from_u64(1_000_000)), "even");
         assert!(is_worth_sieving(&parse("7737210821380255499")), "semiprime");
+    }
+    #[test]
+    fn invalid_leading_bounds_are_refused_without_enumerating_them() {
+        let n = "4684936175968850309315468074969774863604035090451538518254680952491021"
+            .parse()
+            .unwrap();
+        let overrides = crate::algorithms::number_field_sieve::SieveOverrides {
+            search_leading_max: Some(u64::MAX),
+            ..Default::default()
+        };
+        let result = Selection::start(
+            &n,
+            crate::Parallelism::Available,
+            &overrides,
+            crate::gnfs::parameters::Parameters::for_digits(70).yardstick(),
+            &|| false,
+        );
+        assert!(matches!(result, Err(why) if why.contains("i64")));
+    }
+
+    #[test]
+    fn invalid_prime_bounds_are_refused_before_computing_a_block() {
+        let n = "4684936175968850309315468074969774863604035090451538518254680952491021"
+            .parse()
+            .unwrap();
+        let overrides = crate::algorithms::number_field_sieve::SieveOverrides {
+            search_prime_bound: Some(u64::MAX),
+            ..Default::default()
+        };
+        let result = Selection::start(
+            &n,
+            crate::Parallelism::Available,
+            &overrides,
+            crate::gnfs::parameters::Parameters::for_digits(70).yardstick(),
+            &|| false,
+        );
+        assert!(matches!(result, Err(why) if why.contains("2³¹")));
+    }
+
+    #[test]
+    fn explicit_search_settings_are_checked_as_given() {
+        let n = "4684936175968850309315468074969774863604035090451538518254680952491021"
+            .parse()
+            .unwrap();
+        let overrides = crate::algorithms::number_field_sieve::SieveOverrides {
+            search_degree: Some(3),
+            search_leading_min: Some(0),
+            search_leading_max: Some(0),
+            search_leading_step: Some(1),
+            search_prime_bound: Some(3),
+            search_special_first: Some(1),
+            search_special_primes: Some(1),
+            ..Default::default()
+        };
+        let mut selection = Selection::start(
+            &n,
+            crate::Parallelism::Available,
+            &overrides,
+            crate::gnfs::parameters::Parameters::for_digits(70).yardstick(),
+            &|| false,
+        )
+        .expect("explicit block replaces the empty default block")
+        .expect("input reaches the search band");
+        assert_eq!(selection.degrees.len(), 1);
+        let parameters = selection.degrees[0].0;
+        assert_eq!(parameters.degree, 3);
+        assert_eq!(parameters.special_first, 1);
+        assert_eq!(parameters.special_primes, 1);
+        assert!(selection
+            .extend(0, crate::Parallelism::Available, &|| false)
+            .is_err());
+        assert_eq!(selection.degrees[0].0.special_first, 1);
+        assert_eq!(selection.degrees[0].0.special_primes, 1);
+        assert_eq!(selection.degrees[0].1.len(), 1);
+        selection
+            .extend(1, crate::Parallelism::Available, &|| false)
+            .expect("retry after refused block");
+        assert_eq!(selection.degrees[0].0.special_first, 2);
+        assert_eq!(selection.degrees[0].1.len(), 2);
     }
 }

@@ -75,16 +75,16 @@ fn rotation_descent(
     g: &PolyZ,
     objective: &dyn Fn(&PolyZ, &PolyZ) -> f64,
 ) -> (PolyZ, PolyZ) {
-    let ln_m = g.coefficients()[0].magnitude().ln_approx();
+    let m = &g.coefficients()[0];
     let rotated = |lambda: &BigInt, mu: &BigInt| -> PolyZ {
         let rotation = PolyZ::new(vec![mu.clone(), lambda.clone()]).mul(g);
         f.add(&rotation)
     };
     let a_1 = &f.coefficients()[1];
-    let start = if a_1.is_zero() {
+    let start = if a_1.is_zero() || m.is_zero() {
         0.0
     } else {
-        (a_1.magnitude().ln_approx() - ln_m).exp()
+        (a_1.magnitude().ln_approx() - m.magnitude().ln_approx()).exp()
     };
     let step = BigInt::from_biguint(
         BigUint::from_f64_lossy(start * CONFIG.size.rotation_first_step_multiple)
@@ -319,4 +319,17 @@ pub fn size_optimize(f: &PolyZ, g: &PolyZ, yardstick: Yardstick) -> (PolyZ, Poly
         .expect("the raw candidate is always scored");
     let (ft, gt) = translate_descent(&h, &gt, CONFIG.size.polish_step, &objective);
     rotation_descent(&ft, &gt, &objective)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_accepts_a_linear_root_at_zero() {
+        let f = PolyZ::from_i64_slice(&[1, 7, 1]);
+        let g = PolyZ::from_i64_slice(&[0, 1]);
+        let result = rotation_descent(&f, &g, &|_, _| 0.0);
+        assert_eq!(result, (f, g));
+    }
 }

@@ -4,10 +4,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use rump::BigUint;
-
 use super::super::protocol::Said;
-use super::super::record::{Attempt, Ending, Header, Line};
+use super::super::record::{is_cost, Attempt, Ending, Header, Line};
 use super::fold::Run;
 use super::Fate;
 
@@ -85,6 +83,7 @@ impl Live {
         state.busy = None;
         state.ahead.clear();
         state.told = false;
+        state.stopped_at = None;
     }
 
     /// The session on `host` ended.
@@ -166,17 +165,31 @@ impl Live {
             }
             Said::Ended { k, seconds, ending } => {
                 if open_on(run, host, k) {
-                    self.reports.push_back(Line::Ended {
-                        attempt: k,
+                    self.reports.push_back(report_line(
+                        run,
+                        k,
                         seconds,
-                        ending,
-                    });
+                        Line::Ended {
+                            attempt: k,
+                            seconds,
+                            ending,
+                        },
+                    ));
                 }
                 self.idle(host, k);
             }
             Said::Answer { k, line, seconds } => {
                 if open_on(run, host, k) {
-                    self.reports.push_back(answer_line(run, k, line, seconds));
+                    self.reports.push_back(report_line(
+                        run,
+                        k,
+                        seconds,
+                        Line::Answer {
+                            attempt: k,
+                            seconds,
+                            line,
+                        },
+                    ));
                 }
                 self.idle(host, k);
             }
@@ -224,28 +237,14 @@ fn open_on(run: &Run, host: &str, k: Attempt) -> bool {
     })
 }
 
-/// The line a lane's answer comes to: the answer where it factors the
-/// number, else a failure.
-fn answer_line(run: &Run, k: Attempt, line: String, seconds: f64) -> Line {
-    let whole = run
-        .n
-        .parse::<BigUint>()
-        .ok()
-        .and_then(|n| crate::run::record::kept_parts(&line, &n))
-        .is_some_and(|parts| parts.len() >= 2);
-    if whole {
-        Line::Answer {
+/// An admitted worker report, or a failure of the same attempt.
+fn report_line(run: &Run, k: Attempt, seconds: f64, line: Line) -> Line {
+    match run.admits(&line) {
+        Ok(()) => line,
+        Err(why) => Line::Ended {
             attempt: k,
-            seconds,
-            line,
-        }
-    } else {
-        Line::Ended {
-            attempt: k,
-            seconds,
-            ending: Ending::Failed {
-                why: "the answer does not multiply to n".to_owned(),
-            },
-        }
+            seconds: if is_cost(seconds) { seconds } else { f64::NAN },
+            ending: Ending::Failed { why },
+        },
     }
 }

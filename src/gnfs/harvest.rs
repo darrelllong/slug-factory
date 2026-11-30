@@ -946,7 +946,7 @@ pub(crate) fn distinct_relations<T: Harvested>(
             }
             fresh.sort_unstable_by_key(|(_, item)| item.order());
             if let (Some(last), Some((_, first))) = (relations.last(), fresh.first()) {
-                in_order &= last.order() < first.order();
+                in_order &= last.order() <= first.order();
             }
             // Each kept relation's place, told to its part's table.
             let mut places: Vec<Vec<(u64, usize)>> = (0..parts).map(|_| Vec::new()).collect();

@@ -321,17 +321,20 @@ pub fn build(
 
     // Relations and bucket hits index a base entry in 32 bits, with the top
     // value reserved as the sieve's "no hint"; refuse a larger base here.
-    assert!(
-        rational.len() < u32::MAX as usize && algebraic.len() < u32::MAX as usize,
-        "{} rational and {} algebraic entries: a base is indexed in thirty-two bits",
-        rational.len(),
-        algebraic.len()
-    );
     let characters = collect_characters(
         pair.algebraic(),
         algebraic_bound.saturating_mul(CONFIG.bases.character_window),
         character_count,
         workers,
+    );
+    // The matrix indexes every column — a prefix column, a rational or
+    // algebraic base entry, or a character — in 32 bits, with `u32::MAX`
+    // reserved as a sentinel, so their sum must stay below it. The per-base
+    // sizes alone do not bound the total.
+    let columns = PREFIX_COLUMNS + rational.len() + algebraic.len() + characters.len();
+    assert!(
+        columns < u32::MAX as usize,
+        "{columns} columns: the matrix is indexed in thirty-two bits"
     );
     let rational_powers = prime_powers(pair.rational(), rational_bound);
     let algebraic_powers = prime_powers(pair.algebraic(), algebraic_bound);

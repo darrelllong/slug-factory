@@ -716,6 +716,45 @@ fn run_start(home: &Path, solver: &str) -> (bool, String) {
 }
 
 #[test]
+fn keeping_the_files_releases_the_worker_before_returning() {
+    use factoring::run::coordinator::{start, Planning, Setup};
+    use factoring::run::store::HOST_LOCK;
+    let _host = HOST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let home = home("kept-worker");
+    let setup = Setup {
+        observer: &factoring::progress::Silent,
+        hosts: vec!["here".to_owned()],
+        ssh: Vec::new(),
+        factor: String::new(),
+        keep: true,
+        abandon: Vec::new(),
+        resume: false,
+        retry: false,
+        plan: Planning::Run,
+        first_ask: 0,
+        caps: (None, None),
+        leading: None,
+        solver: factoring::run::protocol::Solver::Lanczos,
+        parallelism: factoring::Parallelism::Fixed(std::num::NonZeroUsize::new(4).unwrap()),
+        memory: None,
+    };
+    assert_eq!(
+        start(&home, N, setup).expect("answered"),
+        Some(LINE.to_owned())
+    );
+    let lock = std::fs::File::open(HOST_LOCK).expect("lock file");
+    lock.try_lock()
+        .expect("the previous worker still holds this host");
+    assert!(home
+        .join("outputs")
+        .read_dir()
+        .expect("kept")
+        .next()
+        .is_some());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_kept_plan_is_run_again_as_it_was() {
     let _host = HOST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let home = home("replan");
@@ -765,6 +804,25 @@ fn a_kept_plan_is_run_again_as_it_was() {
         .filter(|line| line.starts_with("tolerance="))
         .collect();
     assert_eq!(tolerances, vec!["tolerance=3"], "{parameters}");
+    let with_pair = home.join("with-pair");
+    let output = Command::new(env!("CARGO_BIN_EXE_factor"))
+        .args(["--gnfs", "--keep", "-j", "4", "--work"])
+        .arg(&with_pair)
+        .arg("--poly")
+        .arg(kept.join("pair.poly"))
+        .args(["--set", "roots=2", "--set", "solver=wiedemann", N])
+        .output()
+        .expect("the factor binary runs");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), LINE);
+    let parameters =
+        std::fs::read_to_string(with_pair.join("outputs/0/parameters")).expect("the chosen plan");
+    let overrides = factoring::run::plan::read_plan_settings(&parameters).expect("complete");
+    assert_eq!(overrides.roots, Some(2));
+    assert_eq!(
+        overrides.solver,
+        Some(factoring::algorithms::number_field_sieve::Solver::Wiedemann)
+    );
     let both = Command::new(env!("CARGO_BIN_EXE_factor"))
         .args(["run", "start"])
         .arg(home.join("both"))

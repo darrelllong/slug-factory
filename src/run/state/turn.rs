@@ -192,9 +192,8 @@ impl Turn<'_> {
             && (1 + state.ahead.len() as u64) < self.options.in_hand
     }
 
-    /// A kept sequence a longer one of its slice replaces: that one holds
-    /// it, and nothing reads it again. A pass over the stages for each kept
-    /// sequence.
+    /// A sequence replaced by a longer one, or an invalid generator
+    /// result the operator has released for retry.
     fn superseded(&self) -> Option<Attempt> {
         let kept = || {
             self.run
@@ -211,11 +210,17 @@ impl Turn<'_> {
                 .max()
         };
         kept()
-            .find(|(_, record)| {
-                let Kind::Sequence { slice, terms } = record.job.kind else {
-                    return false;
-                };
-                longest(slice, record.job.over).is_some_and(|most| terms < most)
+            .find(|(_, record)| match record.job.kind {
+                Kind::Sequence { slice, terms } => {
+                    longest(slice, record.job.over).is_some_and(|most| terms < most)
+                }
+                Kind::Generators { terms } => {
+                    record.lines > 0
+                        && record.lines <= terms
+                        && self.wanted(record.job)
+                        && !self.run.held.contains_key(&record.job)
+                }
+                _ => false,
             })
             .map(|(k, _)| k)
     }
@@ -252,14 +257,13 @@ impl Turn<'_> {
     }
 
     /// Whether a decision on `host`'s offers waits for the host: a host of
-    /// this run with no session or mid-offers. One given up has no session
-    /// to wait for; one in a job has said every offer it has, a range done
-    /// among them while it sieves the next.
+    /// this run still sending its opening offers. Offers already heard
+    /// can be taken after the session ends.
     fn waits(&self, host: &str) -> bool {
         self.live
             .hosts
             .get(host)
-            .is_some_and(|state| !state.alive || state.offering)
+            .is_some_and(|state| state.alive && state.offering)
     }
 
     fn idle(&self, host: &str) -> bool {
@@ -281,20 +285,18 @@ impl Turn<'_> {
     }
 
     /// What is done with attempt `k`'s output of `bytes`: dropped where its
-    /// interval is done by another or the run no longer wants it, else
+    /// job is done by another or the run no longer wants it, else
     /// taken where the space admits it.
     fn verdict(&self, k: Attempt, record: &Record, bytes: u64) -> Verdict {
-        let done_by_another = record.job.kind.interval().is_some()
-            && self.run.attempts_of(record.job).any(|(other, candidate)| {
-                other != k && matches!(candidate.fate, Fate::Kept | Fate::Taking)
-            });
+        let done_by_another = self.run.attempts_of(record.job).any(|(other, candidate)| {
+            other != k && matches!(candidate.fate, Fate::Kept | Fate::Taking)
+        });
         if done_by_another || !self.wanted(record.job) {
             return Verdict::Drop;
         }
         let admitted = if record.job.kind.is_result() {
-            let own = self.estimate_of_job(record.job);
             self.space
-                .admits_result(bytes, self.pending_estimates().saturating_sub(own))
+                .admits_result(bytes, self.pending_estimates(Some(k)))
         } else {
             self.space.admits(bytes)
         };
@@ -366,9 +368,15 @@ impl Turn<'_> {
     /// volume is granted the whole of it, which kept for good would starve
     /// every gather after.
     pub(in crate::run) fn room(&self, kind: Kind) -> u64 {
+        if matches!(kind, Kind::Forecast { .. }) {
+            return 0;
+        }
         let mut promised = self.space.results.saturating_add(self.space.other);
         let mut waiting: BTreeMap<&String, u64> = BTreeMap::new();
         for (k, record) in self.undecided() {
+            if matches!(record.job.kind, Kind::Forecast { .. }) {
+                continue;
+            }
             if let Some(offer) = self.live.offers.get(&k) {
                 promised = promised.saturating_add(offer.bytes);
             } else {
@@ -403,13 +411,19 @@ impl Turn<'_> {
             .map_or(0, |(a, b)| (b - a).saturating_mul(self.run.bytes_per_q))
     }
 
-    /// The estimates of every interval assigned and not yet admitted; at a
-    /// transfer the attempt's own is subtracted and its bytes added, and
-    /// once admitted its bytes are held and its estimate is no more.
-    fn pending_estimates(&self) -> u64 {
-        self.undecided().fold(0, |sum, (_, record)| {
-            sum.saturating_add(self.estimate_of_job(record.job))
-        })
+    /// The bytes of offered intervals and estimates of those still running,
+    /// excluding the attempt being admitted.
+    fn pending_estimates(&self, except: Option<Attempt>) -> u64 {
+        self.undecided()
+            .filter(|(k, _)| Some(*k) != except)
+            .fold(0, |sum, (k, record)| {
+                let bytes = self
+                    .live
+                    .offers
+                    .get(&k)
+                    .map_or_else(|| self.estimate_of_job(record.job), |offer| offer.bytes);
+                sum.saturating_add(bytes)
+            })
     }
 
     /// The work for an idle host, by phase.
@@ -552,9 +566,12 @@ impl Turn<'_> {
             }
         }
         let job = self.next_interval(host, plan)?;
+        if self.room(job.kind) == 0 {
+            return None;
+        }
         let estimate = self.estimate_of_job(job);
         fits(
-            &[self.space.results, self.pending_estimates(), estimate],
+            &[self.space.results, self.pending_estimates(None), estimate],
             self.space.results_cap,
         )
         .then_some((job, Vec::new()))
@@ -566,7 +583,13 @@ impl Turn<'_> {
     /// deciding nothing, as its numbers do not.
     fn forecast_due(&self) -> bool {
         let (lines, ask) = (self.run.lines, self.run.ask);
-        if lines == 0 || lines <= ask.asked || lines < self.options.first_ask {
+        if lines == 0
+            || lines <= ask.asked
+            || lines < self.options.first_ask
+            || self.run.held.keys().any(|job| {
+                matches!(job.kind, Kind::Forecast { .. }) && Some(job.over) == self.run.plan
+            })
+        {
             return false;
         }
         lines

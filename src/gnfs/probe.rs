@@ -153,7 +153,12 @@ impl Prober<'_> {
                 seconds: midway_seconds,
                 spent: midway_spent,
             } = self.sample(candidate, bases, middle_q, scratches);
-            let fresh = self.fresh_among(&midway, candidate, bases, q_lower..middle_q);
+            let fresh = self.fresh_among(
+                &midway,
+                candidate,
+                bases,
+                q_lower..middle_q.saturating_add(1),
+            );
             last_spent = midway_spent;
             (relations, seconds) = (fresh, midway_seconds);
             let midway_yield = relations as f64 / midway_spent.max(1) as f64;
@@ -191,7 +196,8 @@ impl Prober<'_> {
                     seconds: side_seconds,
                     spent: side_spent,
                 } = self.sample(candidate, bases, side_q, scratches);
-                let fresh = self.fresh_among(&found, candidate, bases, q_lower..side_q);
+                let fresh =
+                    self.fresh_among(&found, candidate, bases, q_lower..side_q.saturating_add(1));
                 sampled.extend(found);
                 sampled_q += side_spent;
                 (fresh, side_seconds, side_spent.max(1) as f64)
@@ -283,13 +289,13 @@ pub(super) fn fresh_among(
     region: lattice_sieve::Region,
     earlier: std::ops::Range<u64>,
 ) -> usize {
-    let product = leftovers(candidate).algebraic_product;
+    let policy = leftovers(candidate);
     sample
         .iter()
         .filter(|relation| {
             !ideals(relation, bases)
-                .filter(|ideal| earlier.contains(&ideal.prime))
-                .filter(|ideal| kept_under(relation, ideal, top, product))
+                .filter(|ideal| ideal.prime > earlier.start && ideal.prime < earlier.end)
+                .filter(|ideal| kept_under(relation, ideal, top, policy))
                 .any(|ideal| in_region(relation, ideal, skew, region))
         })
         .count()
@@ -310,29 +316,34 @@ fn ideals<'a>(
 
 /// Whether the sieve of `ideal`'s lattice would have kept `relation`. There
 /// the relation's own special `q`, when above the base's `top`, is a
-/// leftover beside its others, and two leftovers are kept only within
-/// `product`, more never.
+/// leftover beside its others, counted with multiplicity. Each must fit
+/// the algebraic cap; two must also fit the product bound, more never.
 fn kept_under(
     relation: &relation::Relation,
     ideal: &factor_bases::AlgebraicPrime,
     top: u64,
-    product: u128,
+    policy: super::confirmation::Leftovers,
 ) -> bool {
     let own = relation
         .special_q
-        .as_ref()
-        .map(|q| (q.prime, q.root))
-        .filter(|&q| q.0 > top);
+        .iter()
+        .filter(|q| q.prime > top)
+        .map(|q| (q.prime, q.root, q.exponent));
     let mut left = relation
         .large_algebraics
         .iter()
-        .map(|leftover| (leftover.prime, leftover.root))
+        .map(|leftover| (leftover.prime, leftover.root, 1))
         .chain(own)
-        .filter(|&leftover| leftover != (ideal.prime, ideal.root))
-        .map(|(prime, _)| prime);
+        .filter(|&(prime, root, _)| (prime, root) != (ideal.prime, ideal.root))
+        .flat_map(|(prime, _, exponent)| std::iter::repeat_n(prime, exponent as usize));
     match (left.next(), left.next(), left.next()) {
-        (_, None, None) => true,
-        (Some(one), Some(other), None) => u128::from(one) * u128::from(other) <= product,
+        (None, None, None) => true,
+        (Some(one), None, None) => one <= policy.algebraic,
+        (Some(one), Some(other), None) => {
+            one <= policy.algebraic
+                && other <= policy.algebraic
+                && u128::from(one) * u128::from(other) <= policy.algebraic_product
+        }
         _ => false,
     }
 }
@@ -415,10 +426,12 @@ pub(super) fn relation_target(
             cap: leftovers.algebraic as f64,
         },
     ];
-    // The probe's own relations: confirmation admits at most two large
-    // primes a side, so the model holds every one.
-    let mix = relation_need::Mix::of(sampled)
-        .expect("a relation the sieve confirmed has at most two large primes a side");
+    // Imports under smaller bases can carry more than two large primes a
+    // side. The model cannot forecast those rows; keep the whole sample
+    // for the caller's storage estimates.
+    let Ok(mix) = relation_need::Mix::of(sampled) else {
+        return relation_need::Need::NONE;
+    };
     let per_q = sampled.len() as f64 / q_spent.max(1) as f64;
     let measured = [
         relation_need::Frequencies::of(
@@ -483,6 +496,25 @@ fn base_reach(bases: &factor_bases::Bases, lower: u64) -> usize {
 mod tests {
     use super::super::polynomial_selection;
     use super::*;
+
+    #[test]
+    fn an_imported_relation_outside_the_model_has_no_forecast() {
+        let pair = PolynomialPair::new(
+            rump::polynomial::PolyZ::from_i64_slice(&[1, 0, 1]),
+            rump::polynomial::PolyZ::from_i64_slice(&[-105, 1]),
+            &rump::BigUint::from_u64(11026),
+            Some(1.0),
+        )
+        .expect("105 squared plus one");
+        let bases = factor_bases::build(&pair, 2, 2, 0, Parallelism::Available);
+        let relation = super::super::relation_io::from_line("0,1:3,5,7::", &bases, &pair)
+            .expect("a valid imported relation with three rational large primes");
+        assert_eq!(relation.large_rationals, vec![3, 5, 7]);
+        assert_eq!(
+            relation_target(Parameters::for_digits(5), &bases, &[relation], 1),
+            relation_need::Need::NONE
+        );
+    }
 
     #[test]
     fn a_probe_stops_when_no_special_q_remains() {
@@ -623,42 +655,118 @@ mod tests {
                 exponent: 1,
             }),
         };
-        let (top, earlier, product) = (1_000, ideal(701, 3), 2_000 * 3_000);
+        let (top, earlier) = (1_000, ideal(701, 3));
+        let policy = super::super::confirmation::Leftovers {
+            algebraic: 3_000,
+            algebraic_product: 2_000 * 3_000,
+            ..Default::default()
+        };
         // A q inside the base is no leftover: the relation's own decide.
-        assert!(kept_under(&relation(907, &[]), &earlier, top, product));
+        assert!(kept_under(&relation(907, &[]), &earlier, top, policy));
         assert!(kept_under(
             &relation(907, &[1_009, 1_013]),
             &earlier,
             top,
-            product
+            policy
         ));
         // A q above the base is one more leftover on the earlier lattice.
-        assert!(kept_under(&relation(1_009, &[]), &earlier, top, product));
+        assert!(kept_under(&relation(1_009, &[]), &earlier, top, policy));
         assert!(kept_under(
             &relation(1_009, &[1_013]),
             &earlier,
             top,
-            product
+            policy
         ));
         assert!(!kept_under(
             &relation(1_009, &[1_013, 1_019]),
             &earlier,
             top,
-            product
+            policy
         ));
         assert!(!kept_under(
             &relation(2_503, &[2_999]),
             &earlier,
             top,
-            product
+            policy
         ));
         // The earlier lattice's own q is not a leftover on it.
         assert!(kept_under(
             &relation(1_009, &[1_013, 1_019]),
             &ideal(1_013, 1),
             top,
-            product
+            policy
         ));
+        assert!(!kept_under(&relation(3_001, &[]), &earlier, top, policy));
+        let smooth_only = super::super::confirmation::Leftovers::default();
+        assert!(kept_under(&relation(907, &[]), &earlier, top, smooth_only));
+        assert!(!kept_under(
+            &relation(1_009, &[]),
+            &earlier,
+            top,
+            smooth_only
+        ));
+        let mut powered = relation(1_009, &[]);
+        powered.special_q.as_mut().unwrap().exponent = 2;
+        assert!(kept_under(&powered, &earlier, top, policy));
+        powered.large_algebraics.push(ideal(1_013, 1));
+        assert!(!kept_under(&powered, &earlier, top, policy));
+        powered.large_algebraics.clear();
+        powered.special_q.as_mut().unwrap().exponent = 3;
+        assert!(!kept_under(&powered, &earlier, top, policy));
+        assert!(kept_under(&powered, &ideal(1_009, 1), top, policy));
+    }
+
+    #[test]
+    fn the_lower_q_boundary_has_not_been_sieved() {
+        let pair = polynomial_selection::selected_pair("7737210821380255499");
+        let bases = factor_bases::build(&pair, 200, 200, 4, Parallelism::Available);
+        let eligible = special_q::special_qs(pair.algebraic(), &bases, 4, 1);
+        let ideal = &eligible[0];
+        let index = bases
+            .algebraic
+            .iter()
+            .position(|entry| entry == ideal)
+            .unwrap();
+        let skew = lattice_geometry::exact_skew(&pair).unwrap();
+        let region = lattice_sieve::Region::of(256, 256);
+        let lattice = lattice_geometry::build(ideal.prime, ideal.root, &skew).unwrap();
+        let (a, b) = lattice.point(1, 1).unwrap();
+        let relation = relation::Relation {
+            a,
+            b,
+            rational_negative: false,
+            norm_negative: false,
+            rational: Vec::new(),
+            algebraic: vec![(index as u32, 1)],
+            large_rationals: Vec::new(),
+            large_algebraics: Vec::new(),
+            special_q: None,
+        };
+        assert!(in_region(&relation, ideal, &skew, region));
+        let sample = [relation];
+        let parameters = Parameters::for_digits(19);
+        let top = bases.algebraic.last().unwrap().prime;
+        let q = ideal.prime;
+        assert_eq!(
+            fresh_among(&sample, parameters, &bases, top, &skew, region, q..q + 1),
+            1
+        );
+        assert_eq!(
+            fresh_among(
+                &sample,
+                parameters,
+                &bases,
+                top,
+                &skew,
+                region,
+                q - 1..q + 1
+            ),
+            0
+        );
+        assert_eq!(
+            fresh_among(&sample, parameters, &bases, top, &skew, region, q - 1..q),
+            1
+        );
     }
 
     /// A probe places its middle sample where the collection's special q

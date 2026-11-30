@@ -194,6 +194,9 @@ impl Hosts {
             arguments.extend(["--memory".to_owned(), memory.to_string()]);
         }
         let mut words = self.launch.ssh.clone();
+        if words.is_empty() {
+            words.push("ssh".to_owned());
+        }
         words.push(host.to_owned());
         words.push(self.launch.factor.clone());
         words.extend(arguments.iter().map(|word| shell_word(word)));
@@ -310,6 +313,10 @@ fn words_of(command: &Command) -> String {
 
 impl Sessions for Hosts {
     fn start(&mut self, host: &str, run: RunId) -> bool {
+        if let Err(error) = super::attempts::host_name(host) {
+            eprintln!("factor: {error}");
+            return false;
+        }
         if self.sessions.contains_key(host) {
             return true;
         }

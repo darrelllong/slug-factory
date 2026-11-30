@@ -122,7 +122,6 @@ impl Said {
                 seconds: seconds(2)?,
                 line: words[3..].join(" "),
             },
-            "closed" if words.len() == 1 => Self::Closed,
             _ => return None,
         })
     }
@@ -344,12 +343,12 @@ mod tests {
                 line: "91: 7 13".to_owned(),
                 seconds: 1.5,
             },
-            Said::Closed,
         ] {
             assert_eq!(Said::parse(&said.to_string()), Some(said.clone()), "{said}");
         }
         assert_eq!(Say::parse("nonsense"), None);
         assert_eq!(Said::parse("done 1"), None);
+        assert_eq!(Said::parse("closed"), None, "Closed is not a wire message");
         assert_eq!(Say::parse("job 1 sieve 9 3 0 100"), None);
     }
 }

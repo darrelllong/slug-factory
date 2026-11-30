@@ -8,7 +8,7 @@
 
 use crate::gnfs::config::CONFIG;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rump::BigUint;
@@ -126,6 +126,13 @@ impl Directory {
     /// [`StoreError`].
     pub fn start(root: &Path, n: &str, solver: Solver) -> Result<Self, StoreError> {
         let root = &absolute(root)?;
+        Run::default()
+            .admits(&Line::Run {
+                id: RunId(0),
+                n: n.to_owned(),
+                solver,
+            })
+            .map_err(|why| StoreError::Invalid(root.join(JOURNAL), why))?;
         if root.join(LOCK).exists() && root.join(JOURNAL).exists() {
             return Err(StoreError::Held(root.to_path_buf()));
         }
@@ -190,19 +197,14 @@ impl Directory {
         }
         let lock = Self::take_lock(root)?;
         let path = root.join(JOURNAL);
-        let (journal, lines) = cut_torn_tail(&path)?;
-        if lines.is_empty() {
-            return Err(StoreError::Invalid(path, "holds no lines".to_owned()));
-        }
-        let run = Run::fold(&lines)
-            .map_err(|rejected| StoreError::Invalid(path.clone(), rejected.to_string()))?;
+        let (journal, _lines, run) = cut_torn_tail(&path)?;
         let length = journal.metadata().map_err(at(&path))?.len();
         Ok(Self {
             root: root.to_path_buf(),
             _lock: lock,
             journal,
             #[cfg(test)]
-            lines,
+            lines: _lines,
             run,
             length,
             torn: false,
@@ -397,6 +399,12 @@ impl Store for Directory {
         for directory in [parent.parent().unwrap_or(&self.root), parent] {
             volume::refresh(directory).map_err(refused)?;
         }
+        if !source.is_dir() {
+            return Err(Refused(format!(
+                "`{}` is not an output directory",
+                source.display()
+            )));
+        }
         let found = attempts::bytes_under(&source).map_err(refused)?;
         if found == bytes {
             return Ok(());
@@ -413,7 +421,8 @@ impl Store for Directory {
         if !target.exists() {
             std::fs::rename(&source, &target).map_err(refused)?;
         }
-        volume::sync_directory(&self.root.join(OUTPUTS)).map_err(refused)
+        volume::sync_directory(&self.root.join(OUTPUTS)).map_err(refused)?;
+        attempts::discard(&self.root, host, attempt).map_err(refused)
     }
 
     fn left_by(&self, host: &str, attempt: Attempt) -> Result<Option<(Header, u64)>, Refused> {
@@ -485,8 +494,9 @@ pub fn state_at(root: &Path) -> Option<Run> {
 /// The journal could not be read here, or does not begin with a run.
 pub fn identity_at(root: &Path) -> io::Result<RunId> {
     let path = root.join(JOURNAL);
-    let text = std::fs::read_to_string(&path)?;
-    let first = text.lines().next().and_then(Line::parse);
+    let mut text = String::new();
+    BufReader::new(File::open(&path)?).read_line(&mut text)?;
+    let first = Line::parse(text.trim_end());
     match first {
         Some(Line::Run { id, .. }) => Ok(id),
         _ => Err(io::Error::other(format!(
@@ -630,7 +640,7 @@ fn try_lock(file: &File) -> Result<(), Option<io::Error>> {
 /// never joined to the next; every complete line read as a record, and a
 /// complete line that is not one refused, since a journal read wrong
 /// authorizes nothing.
-fn cut_torn_tail(path: &Path) -> Result<(File, Vec<Line>), StoreError> {
+fn cut_torn_tail(path: &Path) -> Result<(File, Vec<Line>, Run), StoreError> {
     let mut journal = OpenOptions::new()
         .read(true)
         .append(true)
@@ -642,12 +652,22 @@ fn cut_torn_tail(path: &Path) -> Result<(File, Vec<Line>), StoreError> {
         .iter()
         .rposition(|&byte| byte == b'\n')
         .map_or(0, |at| at + 1);
-    if complete < text.len() {
+    let lines = records(path, &text[..complete])?;
+    let torn = complete < text.len();
+    drop(text);
+    if lines.is_empty() {
+        return Err(StoreError::Invalid(
+            path.to_path_buf(),
+            "holds no lines".to_owned(),
+        ));
+    }
+    let run = Run::fold(&lines)
+        .map_err(|rejected| StoreError::Invalid(path.to_path_buf(), rejected.to_string()))?;
+    if torn {
         journal.set_len(complete as u64).map_err(at(path))?;
         journal.sync_all().map_err(at(path))?;
     }
-    let lines = records(path, &text[..complete])?;
-    Ok((journal, lines))
+    Ok((journal, lines, run))
 }
 
 /// The records in `text`, the complete lines of the journal at `path`:
@@ -699,7 +719,8 @@ fn land(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::rename(&part, path)?;
-    volume::sync_directory(parent)
+    volume::sync_directory(parent)?;
+    volume::sync_directory(parent.parent().expect("an output has a store directory"))
 }
 
 /// 128 random bits from the system's `/dev/urandom`, the one source a

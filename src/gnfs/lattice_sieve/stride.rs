@@ -314,7 +314,8 @@ impl Stride {
         index: u32,
     ) -> Self {
         let prime = modulus;
-        let p = prime as i128;
+        let signed = i64::try_from(modulus).expect("stride modulus exceeds i64");
+        let p = i128::from(signed);
         // The form is a - r*b, b for a projective root, or b - r*a
         // for a reversed root. Use word arithmetic exactly when its
         // operands, product and difference fit; otherwise use two words.
@@ -322,7 +323,6 @@ impl Stride {
         let coefficient = |(a, b): (i128, i128)| {
             let (a, b) = if reversed { (b, a) } else { (a, b) };
             let in_word = || {
-                let p = i64::try_from(prime).ok()?;
                 let b = i64::try_from(b).ok()?;
                 let value = if projective {
                     b
@@ -331,13 +331,14 @@ impl Stride {
                     let r = i64::try_from(root).ok()?;
                     a.checked_sub(r.checked_mul(b)?)?
                 };
-                Some(value.rem_euclid(p))
+                Some(value.rem_euclid(signed))
             };
             in_word().map(i128::from).unwrap_or_else(|| {
                 let value = if projective {
                     b
                 } else {
-                    a - i128::from(root) * b
+                    a.rem_euclid(p)
+                        - (u128::from(root) * b.rem_euclid(p) as u128 % u128::from(prime)) as i128
                 };
                 value.rem_euclid(p)
             })
@@ -362,7 +363,7 @@ impl Stride {
                 (u128::from(negated_beta) * u128::from(inverse) % u128::from(prime)) as i64
             };
             Self {
-                modulus: prime as i64,
+                modulus: signed,
                 weight,
                 index,
                 step,
@@ -371,7 +372,7 @@ impl Stride {
             }
         } else {
             Self {
-                modulus: prime as i64,
+                modulus: signed,
                 weight,
                 index,
                 step: beta as i64,

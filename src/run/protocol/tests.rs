@@ -650,11 +650,12 @@ fn budget_is_a_cap() {
 #[test]
 fn commit_keeps_the_total() {
     let mut w = World::start(&["a"], 1_000);
+    w.up();
+    let (k, _, _) = w.sieve_said_to("a").expect("a sieve");
+    // The allowance shrinks while the interval is already in flight.
     w.c.run.results = 60;
     w.c.run.other = 90;
     w.c.caps = (100, 50);
-    w.up();
-    let (k, _, _) = w.sieve_said_to("a").expect("a sieve");
     w.done("a", k, 20, 1.0, 1);
     w.poll();
     assert_eq!(w.said_to("a"), vec![], "it stays with its worker");
@@ -1056,7 +1057,7 @@ fn stop_takes_what_it_can() {
     w.up();
     let (ka, _, _) = w.sieve_said_to("a").expect("a sieve");
     let (kb, _, _) = w.sieve_said_to("b").expect("a sieve");
-    w.c.stop(&mut w.sessions);
+    w.c.stop(&mut w.sessions, w.clock);
     assert_eq!(w.said_to("a"), vec![Say::Stop]);
     assert_eq!(w.said_to("b"), vec![Say::Stop]);
     w.done("a", ka, 100, 1.0, 1);
@@ -1093,7 +1094,7 @@ fn stop_takes_what_it_can() {
 fn stop_is_bounded() {
     let mut w = World::start(&["a"], 100_000);
     w.up();
-    w.c.stop(&mut w.sessions);
+    w.c.stop(&mut w.sessions, w.clock);
     assert_eq!(w.poll(), Progress::Running);
     assert_eq!(w.poll(), Progress::Stopped);
     assert_eq!(w.sessions.closed, vec!["a".to_owned()]);
@@ -2721,6 +2722,113 @@ fn wants_more_extends_the_slices() {
     );
 }
 
+fn extended_generators() -> World {
+    let mut w = solving(&["a", "b"]);
+    w.land_stage("a", 100, 1.0);
+    w.land_stage("b", 100, 1.0);
+    let (k, kind, _, _) = w.stage_said_to("a").expect("the generators");
+    assert_eq!(kind, Kind::Generators { terms: 0 });
+    w.land("a", k, 30, 1.0, 128);
+    for host in ["a", "b"] {
+        let (kind, _) = w.land_stage(host, 200, 1.0);
+        assert!(matches!(kind, Kind::Sequence { terms: 128, .. }));
+    }
+    w
+}
+
+#[test]
+fn insufficient_generators_retry_only_when_released() {
+    let mut w = extended_generators();
+    let prior = w.named(Kind::Generators { terms: 0 });
+    let (bad, kind, job, _) = w.stage_said_to("a").expect("extended generators");
+    assert_eq!(kind, Kind::Generators { terms: 128 });
+    w.land("a", bad, 40, 1.0, 64);
+    w.poll();
+    assert!(w.c.run.held.contains_key(&job));
+    assert_eq!(w.c.run.attempts()[&bad].fate, Fate::Kept);
+    assert_eq!(w.stage_said_to("a"), None);
+
+    assert_eq!(w.c.retry_held().len(), 1);
+    w.poll();
+    let (retry, kind, _, inputs) = w.stage_said_to("a").expect("generator retry");
+    assert_eq!(kind, job.kind);
+    assert!(inputs.contains(&prior), "the valid iteration is reused");
+    assert!(!inputs.contains(&crate::run::state::output(bad)));
+    assert_eq!(w.c.run.attempts()[&bad].fate, Fate::Retired);
+    assert!(!w.store.outputs.contains_key(&bad));
+    assert!(w.store.state().cost().held.is_empty());
+
+    w.land("a", retry, 40, 1.0, 128);
+    w.poll();
+    assert!(w.c.run.held.contains_key(&job));
+    assert_eq!(w.c.run.attempts()[&retry].fate, Fate::Kept);
+    assert_eq!(w.stage_said_to("a"), None, "a second failure stays held");
+    assert_eq!(w.c.retry_held().len(), 1);
+    w.poll();
+    let (retry, _, _, _) = w.stage_said_to("a").expect("second explicit retry");
+    w.land("a", retry, 40, 1.0, 0);
+    assert!(w.c.run.held.is_empty());
+    assert!(w.store.state().cost().held.is_empty());
+    assert!(matches!(
+        w.stage_said_to("a"),
+        Some((_, Kind::Solution { .. }, _, _))
+    ));
+}
+
+#[test]
+fn a_generator_retry_survives_assignment_replay() {
+    let mut w = extended_generators();
+    let (bad, _, job, _) = w.stage_said_to("a").expect("extended generators");
+    w.land("a", bad, 40, 1.0, 64);
+    assert_eq!(w.c.retry_held().len(), 1);
+    let action = w.c.turn().next().expect("retire the invalid result");
+    assert!(matches!(action, Action::Retire { attempt } if attempt == bad));
+    w.c.act(action, &mut w.store, &mut w.sessions)
+        .expect("retired");
+    let mut w = w.crash();
+    w.up();
+    assert!(
+        w.c.run.held.contains_key(&job),
+        "release before assignment is transient"
+    );
+    assert_eq!(w.stage_said_to("a"), None);
+    assert_eq!(w.c.retry_held().len(), 1);
+    w.poll();
+    let (retry, _, _, _) = w.stage_said_to("a").expect("released again");
+    assert!(w.store.state().cost().held.is_empty());
+    let mut w = w.crash();
+    w.up();
+    assert_eq!(w.c.run.attempts()[&retry].fate, Fate::Lost);
+    assert!(w.c.run.held.contains_key(&job), "the retry gets one chance");
+}
+
+#[test]
+fn a_late_valid_generator_clears_the_replayed_hold() {
+    let mut w = extended_generators();
+    let (lost, _, job, _) = w.stage_said_to("a").expect("extended generators");
+    let header = w.header(lost);
+    let mut w = w.crash();
+    w.up();
+    assert_eq!(w.c.run.attempts()[&lost].fate, Fate::Lost);
+    let (bad, _, _, _) = w.stage_said_to("a").expect("replacement generators");
+    w.land("a", bad, 40, 1.0, 64);
+    assert_eq!(w.c.retry_held().len(), 1);
+    // The old valid output arrives before another assignment is written.
+    w.offer("a", &header, 40);
+    w.poll();
+    assert_eq!(w.c.run.attempts()[&bad].fate, Fate::Retired);
+    assert_eq!(w.c.run.attempts()[&lost].fate, Fate::Kept);
+    assert!(w.c.run.held.is_empty());
+    assert!(w.store.state().cost().held.is_empty());
+    let assignments = w
+        .store
+        .journal
+        .iter()
+        .filter(|line| matches!(line, Line::Assigned { job: assigned, .. } if *assigned == job))
+        .count();
+    assert_eq!(assignments, 2, "late success needed no new assignment");
+}
+
 #[test]
 fn a_longer_sequence_retires_the_shorter() {
     let mut w = solving(&["a", "b"]);
@@ -2997,6 +3105,62 @@ fn a_failed_forecast_is_held() {
     assert_eq!(forecasts, 1, "held for the operator, not asked again");
     assert_eq!(w.cost().held.len(), 1);
     assert!(w.sessions.peek("a").iter().all(is_sieve));
+
+    let (range, _, _) = w.sieve_said_to("a").expect("sieving continues");
+    w.land("a", range, 100, 1.0, 10);
+    assert!(
+        w.sessions.peek("a").iter().all(is_sieve),
+        "new rows bypassed the hold"
+    );
+    assert_eq!(w.c.retry_held().len(), 1);
+    let (range, _, _) = w.sieve_said_to("a").expect("next range");
+    w.land("a", range, 100, 1.0, 10);
+    let retry = w
+        .said_to("a")
+        .into_iter()
+        .filter(is_forecast)
+        .find_map(|say| job_of(&say).map(|(k, _, _, _)| k))
+        .expect("forecast retried");
+    assert!(
+        w.store.state().cost().held.is_empty(),
+        "replay revived the old hold"
+    );
+    let mut lost = World::open(w.store.clone(), &["a"]);
+    lost.poll();
+    lost.sessions.hear("a", READY);
+    lost.poll();
+    assert_eq!(lost.c.run.attempts()[&retry].fate, Fate::Lost);
+    assert_eq!(lost.cost().held.len(), 1, "the retry gets one chance");
+    w.sessions.hear(
+        "a",
+        Said::Ended {
+            k: retry,
+            seconds: 1.0,
+            ending: counted(520, 100, 1_000),
+        },
+    );
+    w.poll();
+    assert!(
+        w.store.state().cost().held.is_empty(),
+        "a successful retry stays released"
+    );
+    let (range, _, _) = w.sieve_said_to("a").expect("more sieving");
+    w.land("a", range, 1_000, 1.0, 1_000);
+    let fresh = w
+        .said_to("a")
+        .into_iter()
+        .filter(is_forecast)
+        .find_map(|say| job_of(&say).map(|(k, _, _, _)| k))
+        .expect("fresh forecast");
+    let mut resumed = w.crash();
+    resumed.poll();
+    resumed.sessions.hear("a", READY);
+    resumed.poll();
+    assert_eq!(resumed.c.run.attempts()[&fresh].fate, Fate::Lost);
+    assert!(
+        resumed.cost().held.is_empty(),
+        "fresh work inherited the old retry marker"
+    );
 }
 
 #[test]
@@ -3348,4 +3512,198 @@ fn three_hundred_hosts_all_sieve_to_the_gather() {
         kept.windows(2).all(|pair| pair[0].1 == pair[1].0),
         "the intervals kept tile what was sieved"
     );
+}
+
+#[test]
+fn zero_room_does_not_start_more_sieve_ranges() {
+    let mut w = World::start(&["a"], 1);
+    w.c.caps = (0, 0);
+    w.up();
+    for _ in 0..20 {
+        w.poll();
+        assert!(w.sieve_said_to("a").is_none());
+    }
+    assert_eq!(w.c.run.next_attempt(), 1);
+}
+
+#[test]
+fn a_forecast_reserves_no_output_space() {
+    let mut w = World::start(&["a", "b"], 20_000);
+    w.c.options.first_ask = 1;
+    w.up();
+    let (ka, _, _) = w.sieve_said_to("a").expect("a's range");
+    let (kb, _, _) = w.sieve_said_to("b").expect("b's range");
+    w.land("a", ka, 100, 1.0, 40);
+    let forecast = w.said_to("a").into_iter().find_map(|said| match said {
+        Say::Job {
+            job: Job {
+                kind: Kind::Forecast { .. },
+                ..
+            },
+            room,
+            ..
+        } => Some(room),
+        _ => None,
+    });
+    assert_eq!(forecast, Some(0));
+    w.land("b", kb, 100, 1.0, 40);
+    assert!(w
+        .said_to("b")
+        .into_iter()
+        .any(|said| matches!(said, Say::Job { room, .. } if room > 0)));
+}
+
+#[test]
+fn completed_outputs_replace_overestimates_before_admission() {
+    let mut w = World::start(&["a", "b"], 1_000);
+    w.c.caps = (1_000, 0);
+    w.up();
+    let (ka, _, _) = w.sieve_said_to("a").expect("a's range");
+    let (kb, _, _) = w.sieve_said_to("b").expect("b's range");
+    w.c.run.results = 600;
+    w.c.run.bytes_per_q = 6;
+    w.done("a", ka, 200, 1.0, 1);
+    w.done("b", kb, 150, 1.0, 1);
+    w.poll();
+    assert_eq!(w.c.run.results, 950);
+    assert_eq!(w.c.run.attempts()[&ka].fate, Fate::Kept);
+    assert_eq!(w.c.run.attempts()[&kb].fate, Fate::Kept);
+}
+
+#[test]
+fn a_closed_session_does_not_strand_its_completed_offer_at_stop() {
+    let mut w = World::start(&["a"], 1_000);
+    w.up();
+    let (k, _, _) = w.sieve_said_to("a").expect("range");
+    w.done("a", k, 100, 1.0, 1);
+    w.sessions.hear("a", Said::Closed);
+    w.c.stop(&mut w.sessions, w.clock);
+    assert_eq!(w.poll(), Progress::Stopped);
+    assert_eq!(w.c.run.attempts()[&k].fate, Fate::Kept);
+    assert_eq!(w.c.run.results, 100);
+}
+
+#[test]
+fn duplicate_endings_do_not_block_the_report_queue() {
+    let mut w = World::start(&["a"], 100_000);
+    w.up();
+    let (k, _, _) = w.sieve_said_to("a").expect("range");
+    for _ in 0..2 {
+        w.sessions.hear(
+            "a",
+            Said::Ended {
+                k,
+                seconds: 1.0,
+                ending: failure("failed"),
+            },
+        );
+    }
+    w.poll();
+    assert!(w.c.live.reports.is_empty());
+    assert!(w.c.refusal().is_none());
+    assert_eq!(w.cost().seconds, 1.0);
+}
+
+#[test]
+fn a_retried_job_is_not_held_again_by_replaying_its_old_failure() {
+    let mut w = World::start(&["a"], 100_000);
+    w.up();
+    let (k, _, _) = w.sieve_said_to("a").expect("range");
+    w.sessions.hear(
+        "a",
+        Said::Ended {
+            k,
+            seconds: 1.0,
+            ending: failure("failed"),
+        },
+    );
+    w.poll();
+    let next = w.sieve_said_to("a").expect("next range").0;
+    assert_eq!(w.c.retry_held().len(), 1);
+    w.land("a", next, 100, 1.0, 10);
+    let retry = w.sieve_said_to("a").expect("retry").0;
+    w.land("a", retry, 100, 1.0, 10);
+    assert!(w.store.state().cost().held.is_empty());
+    assert!(w.crash().cost().held.is_empty());
+}
+
+#[test]
+fn stopping_uses_the_request_time_not_the_previous_poll() {
+    let mut w = World::start(&["a"], 1_000);
+    w.up();
+    w.clock += 3 * CONFIG.run.poll;
+    w.c.stop(&mut w.sessions, w.clock);
+    assert_eq!(w.poll_after(Duration::from_millis(1)), Progress::Running);
+    assert_eq!(w.poll_after(CONFIG.run.poll), Progress::Stopped);
+}
+
+#[test]
+fn an_invalid_ending_decides_the_attempt_without_blocking_reports() {
+    for seconds in [1.0, -1.0, f64::INFINITY] {
+        let mut w = World::start(&["a"], 100_000);
+        w.up();
+        let (k, _, _) = w.sieve_said_to("a").expect("a sieve");
+        w.sessions.hear(
+            "a",
+            Said::Ended {
+                k,
+                seconds,
+                ending: Ending::NotEnough,
+            },
+        );
+        w.poll();
+        assert!(matches!(
+            w.c.run.attempts()[&k].fate,
+            Fate::Ended(Ending::Failed { .. })
+        ));
+        assert!(w.c.live.reports.is_empty());
+        let run = w.store.state();
+        assert!(matches!(
+            run.attempts()[&k].fate,
+            Fate::Ended(Ending::Failed { .. })
+        ));
+    }
+}
+
+#[test]
+fn an_invalid_answer_decides_the_attempt_without_blocking_reports() {
+    for (line, seconds) in [("91: 7 13\n", 1.0), ("91: 7 13", -1.0), ("91: 7 12", 1.0)] {
+        let mut w = rooting(&["a"]);
+        let (k, _, _, _) = w.stage_said_to("a").expect("the lane");
+        w.sessions.hear(
+            "a",
+            Said::Answer {
+                k,
+                line: line.to_owned(),
+                seconds,
+            },
+        );
+        w.poll();
+        assert!(matches!(
+            w.c.run.attempts()[&k].fate,
+            Fate::Ended(Ending::Failed { .. })
+        ));
+        assert!(w.c.live.reports.is_empty());
+        assert!(!matches!(w.store.state().phase, Phase::Answered(_)));
+    }
+}
+
+#[test]
+fn a_late_search_output_does_not_duplicate_its_replacement() {
+    let mut w = unplanned(&["a", "b"]);
+    let (old, kind, _, _) = w.stage_said_to("a").expect("a search");
+    w.sessions.kill("a");
+    w.poll();
+    w.sessions.hear("a", READY);
+    w.poll();
+    let (again, same, _, _) = w.stage_said_to("a").expect("the search retried");
+    assert_eq!(same, kind);
+    w.land("a", again, 50, 1.0, 0);
+    let held = w.c.run.other;
+    w.done("a", old, 50, 1.0, 0);
+    w.poll();
+    assert_eq!(w.c.run.other, held);
+    assert_ne!(w.c.run.attempts()[&old].fate, Fate::Kept);
+    assert_eq!(w.c.run.attempts()[&again].fate, Fate::Kept);
+    assert!(w.said_to("a").contains(&Say::Drop(old)));
 }

@@ -292,11 +292,13 @@ fn roots_are_roots(factored: &RealFactorization, max_b: i64, half_width: i64) ->
 
 /// The real roots of `f`, ascending, or none if no model can be built.
 ///
-/// Rump's refusals (for instance a coefficient too large for `f64`) collapse
-/// to an empty list, which the caller treats like no roots.
+/// If the original coefficients cannot be converted, try the same scaling
+/// as model construction. A remaining refusal gives an empty list.
 #[must_use]
 pub fn real_roots(f: &PolyZ) -> Vec<f64> {
-    f.real_roots().unwrap_or_default()
+    f.real_roots()
+        .or_else(|_| super::polynomial_pair::scaled_to_doubles(f).real_roots())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -338,6 +340,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn large_coefficients_keep_the_independent_dip_checks() {
+        let f = poly(&[100_000_001, -20_000, 1]);
+        let scale = BigInt::from_biguint(rump::BigUint::from_u64(2).pow_u64(1100));
+        let mut coefficients: Vec<_> = f.coefficients().iter().map(|c| c.mul(&scale)).collect();
+        let wrong = NormModel {
+            real: Vec::new(),
+            pairs: vec![(0.0, 10_000.0)],
+        };
+        assert!(!wrong.agrees_with(&f, 20_000));
+        // Common content is removed exactly before converting to doubles.
+        assert!(!wrong.agrees_with(&PolyZ::new(coefficients.clone()), 20_000));
+        coefficients[2] = coefficients[2].add(&BigInt::one());
+        let huge = PolyZ::new(coefficients);
+        assert!(
+            huge.derivative().real_roots().is_err(),
+            "primitive coefficients exceed f64"
+        );
+        assert!(!wrong.agrees_with(&huge, 20_000));
     }
 
     #[test]

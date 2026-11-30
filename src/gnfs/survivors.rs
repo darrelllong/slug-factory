@@ -236,6 +236,15 @@ pub(super) fn survivors(
     let mut columns = 0u32;
     for (column, &weight) in weights.iter().enumerate() {
         if weight > 0 && out.binary_search(&(column as u64)).is_err() {
+            // `u32::MAX` is the missing-column sentinel below, so a real
+            // column must never take it. The row count is asserted 32-bit
+            // above, but columns are not bounded by it: with up to five a
+            // relation and each kept one held at least twice, columns can
+            // reach 5/2 the rows. Refuse past the sentinel rather than wrap.
+            assert!(
+                columns != u32::MAX,
+                "a survivor's column reached u32::MAX: the matrix is indexed in thirty-two bits"
+            );
             number[column] = columns;
             columns += 1;
         } else {

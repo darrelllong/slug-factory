@@ -27,7 +27,8 @@ pair is searched for (`gnfs/kleinjung.rs`, `gnfs/polynomial_selection.rs`).
 The degree is `(3 ln n / ln ln n)^{1/3}` less six tenths, rounded: the
 asymptotic degree of Buhler, Lenstra & Pomerance moved to the one
 crossover measured, four to five near 105 digits. Where a size sits
-close to a crossover both degrees are searched and ranked together.
+close to a crossover both degrees are searched. Finalists are ranked within
+each degree and interleaved for the sieve race.
 
 *Generation* is Kleinjung's. The linear side is `g = m₂·x − m₁`, and for
 each leading coefficient `a_d` (multiples of 60, so that 2, 3 and 5 have
@@ -61,8 +62,10 @@ it: a pair of high skew admits few `u` and many `v`, and only the
 classes of those `u` meet its region.
 
 *The objective* at every stage is Murphy's `E` (PhD thesis, ANU, 1999,
-ch. 5), the expected yield with Dickman's `ρ` on both sides and each
-side corrected by its `α`, taken over the run's own geometry: the area
+ch. 5), the expected yield with each side corrected by its `α`. The
+large-prime variation uses semismoothness probabilities after Bach &
+Peralta, with Dickman's `ρ` for the smooth part. The score uses the run's
+own geometry: the area
 one special-`q` lattice covers, and the smoothness bounds with the large
 primes the sieve admits. It is integrated over the region in angle and
 radius, not on the boundary alone, and both integrals are taken by a
@@ -181,22 +184,22 @@ probability, and the square root verifies it exactly.
 
 ### 1.3 The plan
 
-The smoothness bounds, the large-prime caps, the region and the first
-special `q` start from a schedule by size and are then measured
-(`gnfs.rs`). Each configuration tried is sieved on a few special `q` at
-the start and the middle of its own reach. The sample gives a rate and
-its own mix of large primes, and the mix gives the relations the run
-needs (`gnfs/relation_need.rs`): large primes fall on `p` as `1/p` over
+The smoothness bounds, large-prime caps and region come from the size
+schedule (`gnfs/plan.rs`). Unless the caller supplies a region or a bound,
+`Parameters::balanced` divides the total base bound between the two sides
+for the chosen pair in the one-large-prime configuration. Unless `q-lower`
+is supplied, `recount::least_first_q` selects the first special `q` by the
+number of lattices needed. The plan is made once and told to every
+host, so all hosts describe the same matrix.
+
+Samples measure the relation rate and mix of large primes. The mix gives
+the relations the run needs (`gnfs/relation_need.rs`): large primes fall on `p` as `1/p` over
 the window, a relation survives the singleton filter when each of its
 large primes is shared, the shared primes are columns, and the need is
 the least count whose survivors cover the columns: the birthday
 arithmetic of Lenstra & Manasse (*Factoring with two large primes*,
-Math. Comp. 63, 1994). The need at the measured rate, with a fitted cost
-of the stages after the sieve, is a projected run, and a coordinate
-descent over the region, the bounds, the caps and the first `q` keeps
-the configuration that projects the shortest. The plan is made once and
-told to every host, since hosts that planned for themselves would not
-describe one matrix.
+Math. Comp. 63, 1994). This forecast sets the relation target. It does
+not run a timed coordinate descent over the sieve parameters.
 
 ### 1.4 Relation collection
 
@@ -237,8 +240,8 @@ form on the rational side and from a numeric model of the norm on the
 algebraic side (`gnfs/norm_model.rs`), less an allowance for the large
 primes. The strides are then walked again over the candidates alone, so
 each candidate knows which base primes hit it, and confirmation
-(`gnfs/confirmation.rs`) divides by those and by nothing else. It is
-exact: every prime recorded divides with its true exponent. What is
+(`gnfs/confirmation.rs`) divides by those primes and trial-divides the
+base primes below the sieve floor. It is exact: every prime recorded divides with its true exponent. What is
 left over after the base must be one prime under the cap, or two whose
 product is under a bound; a composite leftover of at most 64 bits is
 split by ECM with a stage two, Pollard rho behind it (`cofactor.rs`,
@@ -253,7 +256,8 @@ forecast. The reader (`gnfs/harvest.rs`) streams the files in batches
 and never holds them whole: a pair found under several special `q` is
 kept once, by a fingerprint of the pair.
 
-The harvest is read twice (`gnfs/survivors.rs`). A relation that holds a
+After the forecast's full pass counting sampled pairs, the matrix gather
+reads the harvest twice (`gnfs/survivors.rs`). A relation that holds a
 column no other relation holds is in no dependency, and removing it can
 leave another alone in a column, so most of a harvest falls away before
 the matrix. The singletons are nearly all in the columns beyond the
@@ -310,20 +314,19 @@ coordinator decides what is next at every event; what that asks of the
 attempts so far it keeps as the journal is read, so that a decision's
 cost grows with the hosts and not with the ranges sieved.
 
-### 1.8 At any size
+### 1.8 Arithmetic and storage limits
 
-The pipeline is not sized for a range of `n`. Every number that must be
-exact is exact at any size: the residue classes of the search, the
-norms, the confirmation, the square root. Every number that need only
-be a magnitude is a logarithm or a float: Murphy's `E`, the skew, the
-sieve's thresholds. Where a fixed-width type is a speed choice, as in
-the stride arithmetic's one-word products, a wider route stands behind
-it and takes over where the words end.
+The integer being factored, polynomial coefficients, norms and square-root
+products use multiprecision arithmetic. Murphy's `E`, skew estimates and
+sieve thresholds use floating-point magnitudes.
 
-The machine's words bind in three places, each checked: primes are
-64-bit; lattice points are 128-bit, which the region's corners are
-checked against for each lattice; and the factor base and the matrix are
-indexed in 32 bits, refused by name beyond four billion entries.
+GNFS lattice coordinates use signed 128-bit integers; each lattice's
+region corners are checked for overflow. Relation primes use unsigned
+64-bit integers. The sieve stores row starts, walked moduli and packed
+bucket offsets in 32 bits. Filtering relation positions and matrix column
+indices also use 32 bits, with bounds checked before assigning indices.
+These storage widths limit the implementation independently of the size
+of `n`; there is no automatic wider representation for every stage.
 
 ## 2. Where this differs from CADO-NFS
 

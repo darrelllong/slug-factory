@@ -321,7 +321,8 @@ fn select_and_race(
     let Some(mut selection) = selection else {
         return fallback();
     };
-    let named = overrides.search_special_primes.is_some()
+    let named = overrides.search_special_first.is_some()
+        || overrides.search_special_primes.is_some()
         || overrides.search_keep.is_some()
         || overrides.search_root_optimize.is_some();
     let mut finalists = selection.finalists(workers, &|| observer.called_off());

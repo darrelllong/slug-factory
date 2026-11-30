@@ -9,7 +9,7 @@
 //! One reader, `read_complete`, says what an attempt's directory holds,
 //! for the worker starting and for the coordinator reading what a host
 //! left alike: no header is no output; a header that cannot be read, is
-//! not one, names another attempt, or has no output directory beside it is
+//! not one, names another attempt, or has no output directory in either place is
 //! a fault, never an absence, since either would open finished work to
 //! being done again.
 
@@ -46,7 +46,13 @@ pub fn output_of(store: &Path, host: &str, k: Attempt) -> io::Result<PathBuf> {
 ///
 /// The name is not one.
 pub fn host_name(host: &str) -> io::Result<&str> {
-    if host.is_empty() || host == "." || host == ".." || host.contains('/') {
+    if host.is_empty()
+        || host == "."
+        || host == ".."
+        || host.starts_with('-')
+        || host.contains(['/', '\0'])
+        || host.chars().any(char::is_whitespace)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("`{host}` is not a host's name: one word, no separator"),
@@ -74,14 +80,14 @@ pub fn complete_output(store: &Path, host: &str, k: Attempt) -> io::Result<Optio
             Err(error) => return Err(error),
         }
     }
-    read_complete(&directory, k)
+    read_complete(store, &directory, k)
 }
 
 /// What attempt `k`'s directory holds, where it is complete: the header
 /// and the output's bytes. No header is `None`; a header that cannot be
 /// read, is not one, names another attempt, or has no output directory
-/// beside it is an error.
-fn read_complete(directory: &Path, k: Attempt) -> io::Result<Option<(Header, u64)>> {
+/// here or in the published store is an error.
+fn read_complete(store: &Path, directory: &Path, k: Attempt) -> io::Result<Option<(Header, u64)>> {
     let path = directory.join(HEADER);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -102,7 +108,11 @@ fn read_complete(directory: &Path, k: Attempt) -> io::Result<Option<(Header, u64
             header.attempt
         )));
     }
-    let out = directory.join(OUT);
+    let mut out = directory.join(OUT);
+    if !out.is_dir() {
+        // Publication can precede removal of the worker's header.
+        out = store.join(super::state::output(k));
+    }
     if !out.is_dir() {
         return Err(io::Error::other(format!(
             "`{}` has a header and no output directory",
@@ -175,6 +185,11 @@ impl Attempts {
     /// is taken for lost.
     pub fn held(&self) -> io::Result<Vec<(Header, u64)>> {
         let mut held = Vec::new();
+        let store = self
+            .root
+            .parent()
+            .and_then(Path::parent)
+            .expect("workers/host");
         for entry in std::fs::read_dir(&self.root)? {
             let directory = entry?.path();
             let attempt = directory
@@ -184,7 +199,7 @@ impl Attempts {
             let Some(k) = attempt.filter(|_| directory.is_dir()) else {
                 continue;
             };
-            held.extend(read_complete(&directory, k)?.map(|found| (k, found)));
+            held.extend(read_complete(store, &directory, k)?.map(|found| (k, found)));
         }
         held.sort_by_key(|(k, _)| *k);
         Ok(held.into_iter().map(|(_, found)| found).collect())

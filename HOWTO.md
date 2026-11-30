@@ -41,6 +41,8 @@ printf '360\n1001\n' | factor
 The output is one `number: factors` line per input. `-e` prints repeated
 factors as powers. Decimal inputs may contain underscores as separators.
 With no arguments, the command reads integers from standard input.
+When GNFS runs, it keeps its journal and intermediate files in the current
+directory; `--work DIR` selects another directory.
 
 When `factor` cannot finish, it prints the factors it found, marks each
 unresolved part as `<composite N>`, and exits with a nonzero status.
@@ -112,8 +114,8 @@ locking, saved plans, retries, abandoned hosts and crash recovery.
 
 ## Polynomial and sieve controls
 
-`--set KEY=VALUE` overrides a GNFS parameter and may be repeated. `--poly`
-loads a polynomial pair. `--plan FILE` selects a pair and parameters for
+`--set KEY=VALUE` overrides a GNFS parameter and may be repeated. In
+ordinary `factor N` runs it requires `--poly`, which loads a polynomial pair. `--plan FILE` selects a pair and parameters for
 inspection; `--finalists DIR` and `--candidate FILE` support distributed
 polynomial selection. `--sample-q N` samples lattices. `--collect A:B FILE`
 collects a special-q interval, and `--collect-stream` reads those intervals

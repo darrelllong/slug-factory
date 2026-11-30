@@ -8,8 +8,8 @@ another directory than the current one.
 ## 1. The shape
 
 One **coordinator** process owns the run and is the only process that
-publishes. It starts one **worker** per host over ssh and keeps the session's
-pipe, which carries messages and no data. A directory at one path, on a file
+publishes. Its local **worker** runs in a thread; each other host's worker
+is started over ssh. The session pipes carry messages and no data. A directory at one path, on a file
 system every host sees, holds five names:
 
 | Name | What |
@@ -110,8 +110,8 @@ The run is in one phase:
 |---|---|---|---|
 | `Planning` | search slices in rounds, a pricing after each, then the race | `planned` | `Sieving` |
 | `Sieving` | the forecast when due, else the lowest hole, else the next interval | a forecast of enough | `Gathering` |
-| `Gathering { forecast }` | the gather | taken, Lanczos | `Rooting` |
-| | | taken, Wiedemann | `Solving` |
+| `Gathering { forecast }` | the gather | dependencies produced, either solver | `Rooting` |
+| | | matrix only, Wiedemann | `Solving` |
 | | | its matrix short | `Sieving` |
 | `Solving { matrix, target }` | sequences to `target`, generators, solutions, batch | generators want more | `Solving` at the new target |
 | | | batch taken | `Rooting` |
@@ -292,7 +292,8 @@ and the answer in it. What another process still has open may be left.
 
 ## 7. Stop, crash and resume
 
-`stop` over the control socket says `stop` to every session; the coordinator
+The local control socket is `factor-<run>.sock` in the system temporary
+directory. `stop` over that socket says `stop` to every session; the coordinator
 takes what arrives while the budget admits it, and when every session has ended
 or, for one that has not within a poll, when it has closed that pipe, it
 journals `aborted` as the last line and exits, leaving the bulk for `rm`: a
@@ -311,8 +312,8 @@ run does not come back: `factor N`, with `--resume` or without, and `factor run 
 
 If the coordinator dies, its sessions die with it, and outputs in hand stay in
 the workers' directories. Asked to resume, a new coordinator takes the lock,
-folds the journal, starts the workers, each waiting for an old one on its host
-to end, and goes on. One process publishes, under the lock, and a worker writes nowhere but
+folds the journal and starts the workers. Host-lock acquisition retries for
+250 ms; a worker whose host remains occupied refuses to start. One process publishes, under the lock, and a worker writes nowhere but
 under its own attempt, whose number is never used again, so no publication
 crosses from a dead coordinator.
 

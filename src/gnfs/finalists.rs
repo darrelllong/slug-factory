@@ -637,10 +637,9 @@ impl Arm {
     /// The run's sieving at the last round, in worker seconds: its
     /// lattices at the round's worker seconds a lattice.
     fn sieve_worker_seconds(&self) -> f64 {
-        match self.last_round.1 {
-            0 => f64::INFINITY,
-            lattices => self.sieve_lattices() * self.round_worker_seconds / lattices as f64,
-        }
+        let (sampled, spent) = &self.last_round;
+        finalist_projection(self.need, sampled.len(), *spent, self.round_worker_seconds)
+            .sieve_seconds
     }
 
     /// The mean of the last round's log rates, where every band of it
@@ -746,12 +745,11 @@ fn finalist_projection(
     lattices: usize,
     worker_seconds: f64,
 ) -> Projection {
-    let sieve_seconds = if sampled == 0 || !need.relations.is_finite() {
+    let sieve_seconds = if sampled == 0 || lattices == 0 || !need.relations.is_finite() {
         f64::INFINITY
     } else {
         let lattices_needed = need.relations * lattices as f64 / sampled as f64;
-        let a_lattice = worker_seconds / lattices.max(1) as f64;
-        lattices_needed * a_lattice
+        lattices_needed * worker_seconds / lattices as f64
     };
     Projection {
         need,
@@ -882,6 +880,36 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_round_has_no_finite_worker_cost() {
+        let (pair, _) = super::super::polynomial_pair::from_resultant(
+            rump::polynomial::PolyZ::from_i64_slice(&[9, 0, 0, 1]),
+            rump::polynomial::PolyZ::from_i64_slice(&[-10, 1]),
+        );
+        let parameters = Parameters {
+            rational_bound: 32,
+            algebraic_bound: 32,
+            ..Parameters::for_digits(4)
+        };
+        let mut arm = Arm::new(
+            pair,
+            1.0,
+            0,
+            &parameters,
+            Parallelism::Fixed(std::num::NonZeroUsize::new(1).expect("one")),
+        )
+        .expect("arm");
+        arm.last_round.1 = 1;
+        arm.need = relation_need::Need {
+            relations: 1_000.0,
+            columns: 900.0,
+        };
+        for seconds in [0.0, 1.0] {
+            arm.round_worker_seconds = seconds;
+            assert_eq!(arm.sieve_worker_seconds(), f64::INFINITY);
+        }
+    }
+
+    #[test]
     fn a_finalist_projection_is_the_cpu_seconds_to_the_need() {
         // 1 000 relations needed, 100 found on 50 lattices for 200 worker
         // seconds: 500 lattices at 4 worker seconds each.
@@ -895,6 +923,10 @@ mod tests {
         // No relations, or no finite need: no finite cost.
         assert_eq!(
             finalist_projection(need, 0, 50, 200.0).sieve_seconds,
+            f64::INFINITY
+        );
+        assert_eq!(
+            finalist_projection(need, 100, 0, 200.0).sieve_seconds,
             f64::INFINITY
         );
         let none = finalist_projection(relation_need::Need::NONE, 100, 50, 200.0);

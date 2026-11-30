@@ -357,7 +357,14 @@ fn algebraic_product(
             // c·a − b·ω, as a polynomial in ω.
             PolyZ::new(vec![
                 BigInt::from_i128(a).mul(leading),
-                BigInt::from_i128(-b),
+                BigInt::from_parts(
+                    if b > 0 {
+                        Sign::Negative
+                    } else {
+                        Sign::Positive
+                    },
+                    BigUint::from_u128(b.unsigned_abs()),
+                ),
             ])
         })
         .collect();
@@ -636,6 +643,20 @@ mod tests {
 
     fn poly(coefficients: &[i64]) -> PolyZ {
         PolyZ::from_i64_slice(coefficients)
+    }
+
+    #[test]
+    fn the_product_negates_a_minimum_coordinate_exactly() {
+        let f = poly(&[1, 0, 1]);
+        let one = poly(&[1]);
+        let expected = PolyZ::new(vec![
+            BigInt::one(),
+            BigInt::from_i128(i128::MAX).add(&BigInt::one()),
+        ]);
+        assert_eq!(
+            algebraic_product(&f, &one, &BigInt::one(), &[(1, i128::MIN)]),
+            expected
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
+use crate::progress::Silent;
 use crate::run::attempts;
 use crate::run::record::{Ending, Kind, Line, RunId, Solver};
 
@@ -810,10 +811,8 @@ fn a_request_past_the_line_bound_ends_the_worker() {
 
 /// The pipe's end reaches a job in hand: a sieve over a range that would
 /// take far longer than the bound is called off at its next round once
-/// the coordinator's end is dropped, the worker ends saying so, and
-/// nothing of the attempt is left, no header above all, since a part
-/// reads as nothing. The job's line is read before the end, so the job
-/// is what the end reaches.
+/// the coordinator's end is dropped. The worker ends normally, and no
+/// output or header is left for the cancelled attempt.
 #[test]
 fn a_job_in_hand_ends_with_the_pipe_and_leaves_nothing() {
     let store = store_with_plan("hang-up");
@@ -829,7 +828,7 @@ fn a_job_in_hand_ends_with_the_pipe_and_leaves_nothing() {
     let began = std::time::Instant::now();
     loop {
         if let Some(outcome) = ended.lock().expect("no panic holds this").clone() {
-            assert!(outcome.contains("pipe ended"), "{outcome}");
+            assert_eq!(outcome, "Ok(())");
             break;
         }
         assert!(
@@ -868,6 +867,49 @@ fn a_gather_whose_handoff_is_refused_fails() {
             ..
         } => assert!(why.contains("could not be left"), "{why}"),
         other => panic!("a hand-off refused: {other:?}"),
+    }
+    driver.say("stop");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+#[test]
+fn a_forecast_without_a_finite_target_fails() {
+    let store = store_with_plan("forecast-empty");
+    let mut driver = Driver::start(&store);
+    assert!(matches!(driver.hear(), Said::Ready));
+    driver.say(&format!("plan {PLAN}/{PAIR} {PLAN}/{PARAMETERS}"));
+    driver.say("job 1 forecast 0 0 0 0");
+    match driver.hear() {
+        Said::Ended {
+            k: 1,
+            ending: Ending::Failed { why },
+            ..
+        } => {
+            assert!(why.contains("no finite relation forecast"), "{why}");
+        }
+        other => panic!("a forecast without a finite target: {other:?}"),
+    }
+    driver.say("stop");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+#[test]
+fn unreadable_pricing_inputs_fail_instead_of_becoming_absent() {
+    let store = store_with_plan("pricing-unreadable");
+    let mut driver = Driver::start(&store);
+    assert!(matches!(driver.hear(), Said::Ready));
+    for (index, name) in [POOL, PROJECTION].into_iter().enumerate() {
+        let path = store.join(SLICE).join(name);
+        std::fs::write(&path, [0xff]).expect("invalid UTF8 written");
+        driver.say(&format!("job {} price 0 0 0 {ROOM} {SLICE}", index + 1));
+        match driver.hear() {
+            Said::Ended {
+                ending: Ending::Failed { why },
+                ..
+            } => assert!(why.contains(name), "{why}"),
+            other => panic!("an unreadable pricing input: {other:?}"),
+        }
+        std::fs::remove_file(path).expect("removed");
     }
     driver.say("stop");
     let _ = std::fs::remove_dir_all(&store);

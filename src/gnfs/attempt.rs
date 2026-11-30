@@ -588,7 +588,7 @@ pub(super) fn attempt(
     let mut q_lower = parameters.q_lower();
     // One scratch a worker for the harvest and its top-ups, the workers
     // as many as the memory holds a scratch for, charged while they are.
-    let (sieve_workers, _sieve_held) = if carried.is_empty() {
+    let (mut sieve_workers, mut _sieve_held) = if carried.is_empty() {
         sieve_workers(&bases, plan.region, workers, memory, observer)
             .map_err(|_| AttemptError::Memory)?
     } else {
@@ -858,6 +858,9 @@ pub(super) fn attempt(
             return Ok(None);
         }
         if cut_short {
+            (sieve_workers, _sieve_held) =
+                super::sieve_workers(&bases, plan.region, workers, memory, observer)
+                    .map_err(|_| AttemptError::Memory)?;
             cut_short = false;
         } else {
             top_ups += 1;

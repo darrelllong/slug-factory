@@ -114,9 +114,9 @@ pub struct Run {
     pub(in crate::run) ask: Ask,
     /// `(host, job)` ended `no-space` under `room`.
     pub(super) no_space: BTreeMap<(String, Job), u64>,
-    /// Jobs released from a hold at this resume: one more attempt each,
-    /// held again at its first loss or failure. Not journalled, as the
-    /// release is not: a restart reads the hold from the journal again.
+    /// Jobs released from a hold: one more attempt each, held again at its
+    /// first loss or failure. A retry assignment also releases the hold
+    /// when the journal is replayed.
     released: BTreeSet<Job>,
 }
 
@@ -302,10 +302,15 @@ impl Run {
                 }
                 solver.check().map_err(str::to_owned)
             }
-            Line::Given { seconds, bytes, .. } => {
+            Line::Given {
+                seconds,
+                host,
+                bytes,
+            } => {
                 cost(*seconds)?;
-                if self.attempts.contains_key(&0) {
-                    return Err("a plan was given already".to_owned());
+                super::super::attempts::host_name(host).map_err(|error| error.to_string())?;
+                if !self.attempts.is_empty() {
+                    return Err("a plan can only be given before work starts".to_owned());
                 }
                 held(self.other, *bytes)
             }
@@ -328,9 +333,7 @@ impl Run {
                         "attempt {attempt} is out of order, {next} being next"
                     ));
                 }
-                if host.split_whitespace().count() != 1 {
-                    return Err("a host is one word".to_owned());
-                }
+                super::super::attempts::host_name(host).map_err(|error| error.to_string())?;
                 job.kind.check().map_err(str::to_owned)?;
                 self.derived(*job)
             }
@@ -391,6 +394,9 @@ impl Run {
                 line,
             } => {
                 cost(*seconds)?;
+                if line.contains(['\n', '\r']) {
+                    return Err("an answer is one line".to_owned());
+                }
                 let kind = self.open(*attempt)?.job.kind;
                 if !matches!(kind, Kind::Lane { .. }) {
                     return Err(format!("an answer from a {}", kind.name()));
@@ -516,6 +522,24 @@ impl Run {
                 host,
                 room,
             } => {
+                let retry_of = |prior: &Job| {
+                    prior == job
+                        || (prior.over == job.over
+                            && matches!(
+                                (prior.kind, job.kind),
+                                (Kind::Forecast { .. }, Kind::Forecast { .. })
+                            ))
+                };
+                let retried = if matches!(job.kind, Kind::Forecast { .. }) {
+                    self.held.keys().any(retry_of) || self.released.iter().any(retry_of)
+                } else {
+                    self.held.contains_key(job)
+                };
+                if retried {
+                    self.held.retain(|prior, _| !retry_of(prior));
+                    self.released.retain(|prior| !retry_of(prior));
+                    self.released.insert(*job);
+                }
                 self.enter(
                     *attempt,
                     Record {
@@ -627,13 +651,17 @@ impl Run {
                 };
             }
             (Kind::Generators { terms }, Phase::Solving { matrix, target }, _)
-                if *matrix == job.over && lines > 0 =>
+                if *matrix == job.over =>
             {
-                if lines > terms {
-                    *target = lines;
-                } else {
+                if lines > 0 && lines <= terms {
                     self.held
                         .insert(job, format!("wants {lines} terms over the {terms} it had"));
+                } else {
+                    if lines > terms {
+                        *target = lines;
+                    }
+                    self.held.remove(&job);
+                    self.released.remove(&job);
                 }
             }
             (Kind::Batch, Phase::Solving { matrix, .. }, _) if *matrix == job.over => {
@@ -681,6 +709,7 @@ impl Run {
                 found,
                 needed,
             } => {
+                self.released.remove(&job);
                 if let Kind::Forecast { lines } = job.kind {
                     self.note_forecast(
                         Forecast {

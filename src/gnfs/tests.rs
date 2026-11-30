@@ -1135,13 +1135,16 @@ fn a_gather_told_not_to_sieve_says_it_is_short_rather_than_sieving() {
         .reported(|milestone| matches!(milestone, progress::Milestone::RelationsImported { .. })));
     assert_eq!(refused.rounds(), 0);
 
-    // The same scraps without the flag are allowed to sieve, and do.
+    // The same scraps without the flag are allowed to sieve, with their
+    // scratch charged just as for a harvest begun here.
+    let memory = crate::run::memory::Memory::of(u64::MAX);
     let keeper = Keeping::default();
     assert!(
         number_field_sieve_with(
             &n,
             &NumberFieldSieveOptions {
                 relation_lines: scraps,
+                memory: Some(Arc::clone(&memory)),
                 ..options
             },
             &keeper,
@@ -1151,6 +1154,23 @@ fn a_gather_told_not_to_sieve_says_it_is_short_rather_than_sieving() {
         "without the flag the run should sieve the difference and finish"
     );
     assert!(keeper.rounds() > 0, "the difference was not sieved");
+    assert!(
+        keeper
+            .milestones
+            .lock()
+            .unwrap()
+            .iter()
+            .take_while(|milestone| !matches!(
+                milestone,
+                progress::Milestone::LatticesSieved { .. }
+            ))
+            .any(|milestone| matches!(
+                milestone, progress::Milestone::MemoryAdmitted { stage: "sieve", stated, .. }
+                    if *stated > 0
+            )),
+        "the imported top-up must be charged before its first sieve round"
+    );
+    assert_eq!(memory.standing().1, 0, "the scratch charge was released");
 }
 
 #[test]

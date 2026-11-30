@@ -57,6 +57,11 @@ pub enum RelationTextError {
     Sign,
     /// A factor is written to the power zero, naming the field.
     Exponent(&'static str),
+    /// A quadratic-character prime divides `a − b·r`, so the relation
+    /// cannot carry its character column. The sieve drops such relations
+    /// ([`super::confirmation`]); an import must too, or a spurious parity
+    /// bit corrupts a dependency.
+    Characters,
 }
 
 impl std::fmt::Display for RelationTextError {
@@ -77,6 +82,9 @@ impl std::fmt::Display for RelationTextError {
             Self::NotPrime(value) => write!(f, "{value} is no prime"),
             Self::Ideal(prime, root) => {
                 write!(f, "the ideal {prime}/{root} does not divide at (a, b)")
+            }
+            Self::Characters => {
+                write!(f, "a character prime divides a - b*r, so the relation carries no character column")
             }
         }
     }
@@ -268,6 +276,10 @@ pub fn from_line(
         {
             Ok(index) => algebraic.push((index as u32, exponent)),
             Err(_) => {
+                // Character primes lie above the algebraic base.
+                if bases.is_character(prime, root) {
+                    return Err(RelationTextError::Characters);
+                }
                 admit_ideal(ideal, pair)?;
                 if special == Some((prime, root)) {
                     special_q = Some(SpecialQ {
@@ -447,6 +459,26 @@ mod tests {
             from_line("2,1:2,3,7^0:5/2:", &bases, &pair).unwrap_err(),
             RelationTextError::Exponent("rational")
         );
+    }
+
+    #[test]
+    fn imports_refuse_a_zero_character_but_keep_the_other_root() {
+        let (pair, _) = tiny();
+        let mut bases = factor_bases::build(&pair, 2, 2, 0, Parallelism::Available);
+        bases
+            .characters
+            .push(factor_bases::Character { prime: 5, root: 2 });
+        assert_eq!(
+            from_line("2,1:2,3:5/2:", &bases, &pair),
+            Err(RelationTextError::Characters)
+        );
+        for line in ["2,1:2,3::5/2", "7,1::2/1,5/2^2:"] {
+            assert_eq!(
+                from_line(line, &bases, &pair),
+                Err(RelationTextError::Characters)
+            );
+        }
+        assert!(from_line("3,1:5:2/1,5/3:", &bases, &pair).is_ok());
     }
 
     #[test]

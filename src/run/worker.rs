@@ -36,7 +36,7 @@ use crate::algorithms::number_field_sieve::{
     NumberFieldSieveOptions, PolynomialPair, QRange, SieveOverrides,
 };
 use crate::gnfs::config::CONFIG;
-use crate::progress::{Algorithm, Milestone, Observer, Silent};
+use crate::progress::{Algorithm, Milestone, Observer};
 use crate::{
     number_field_sieve_first_block, number_field_sieve_forecast, number_field_sieve_plan,
     number_field_sieve_search, number_field_sieve_sieve_seconds, number_field_sieve_special_primes,
@@ -123,7 +123,7 @@ impl Observer for Watch<'_> {
 ///
 /// The run's directory is not this run's as seen from here, a directory
 /// could not be made, the pipe failed, a line passed the bound or was no
-/// request, or the pipe ended during a job.
+/// request. Closing the pipe calls off the job and ends the worker normally.
 pub fn serve(
     settings: Settings,
     input: impl BufRead + Send + 'static,
@@ -347,6 +347,9 @@ impl<W: Write> Worker<W> {
     }
 
     fn say(&mut self, said: &Said) -> io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
         writeln!(self.out, "{said}")?;
         self.out.flush()
     }
@@ -565,21 +568,10 @@ impl<W: Write> Worker<W> {
             failed: None,
         };
         collector.collect_shares(&mut chain, &Watch(&closed));
-        // The range given first is left too where the sieve was called off
-        // before it drew a special `q`.
-        let (failed, mut left) = (chain.failed, chain.sieving);
-        left.extend(chain.first);
+        let failed = chain.failed;
         self.collector = Some(collector);
         if let Some(error) = failed {
             return Err(error);
-        }
-        // Called off, the pipe having ended: the ranges left have written
-        // nothing, a range's file being made as it is finished.
-        if let Some(range) = left.front() {
-            return Err(io::Error::other(format!(
-                "the pipe ended during attempt {}; its output is dropped",
-                range.k
-            )));
         }
         Ok(())
     }
@@ -632,7 +624,8 @@ impl<W: Write> Worker<W> {
             Ok(options) => options,
             Err(why) => return self.failed(k, began, why),
         };
-        let Some(forecast) = number_field_sieve_forecast(&self.settings.n, &options, &Silent)
+        let Some(forecast) =
+            number_field_sieve_forecast(&self.settings.n, &options, &Watch(&self.closed))
         else {
             return self.failed(
                 k,
@@ -640,6 +633,9 @@ impl<W: Write> Worker<W> {
                 "the harvest could not be read, or the pair does not hold",
             );
         };
+        if !forecast.forecast.is_finite() {
+            return self.failed(k, began, "the harvest has no finite relation forecast");
+        }
         self.say(&Said::Ended {
             k,
             seconds: user_seconds() - began,
@@ -812,25 +808,45 @@ impl<W: Write> Worker<W> {
         let mut pools = Vec::new();
         let mut kept = None;
         for input in inputs {
-            if let Ok(text) = std::fs::read_to_string(input.join(POOL)) {
-                let Some(pool) = SearchPool::from_text(&text) else {
+            match std::fs::read_to_string(input.join(POOL)) {
+                Ok(text) => {
+                    let Some(pool) = SearchPool::from_text(&text) else {
+                        return self.failed(
+                            k,
+                            began,
+                            format!("`{}` holds no pool", input.join(POOL).display()),
+                        );
+                    };
+                    pools.push(pool);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
                     return self.failed(
                         k,
                         began,
-                        format!("`{}` holds no pool", input.join(POOL).display()),
-                    );
-                };
-                pools.push(pool);
+                        format!("`{}`: {error}", input.join(POOL).display()),
+                    )
+                }
             }
-            if let Ok(text) = std::fs::read_to_string(input.join(PROJECTION)) {
-                let Some(projection) = projection_of(&text) else {
+            match std::fs::read_to_string(input.join(PROJECTION)) {
+                Ok(text) => {
+                    let Some(projection) = projection_of(&text) else {
+                        return self.failed(
+                            k,
+                            began,
+                            format!("`{}` holds no projection", input.join(PROJECTION).display()),
+                        );
+                    };
+                    kept = Some(projection);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
                     return self.failed(
                         k,
                         began,
-                        format!("`{}` holds no projection", input.join(PROJECTION).display()),
-                    );
-                };
-                kept = Some(projection);
+                        format!("`{}`: {error}", input.join(PROJECTION).display()),
+                    )
+                }
             }
         }
         let pool = SearchPool::merged(pools);
@@ -900,7 +916,7 @@ impl<W: Write> Worker<W> {
                 candidates,
                 ..NumberFieldSieveOptions::default()
             },
-            &Silent,
+            &Watch(&self.closed),
         );
         let Some(plan) = plan else {
             return self.failed(k, began, "no pair worth sieving");
@@ -1043,7 +1059,7 @@ impl<W: Write> Worker<W> {
     ///
     /// # Errors
     ///
-    /// The pipe ended during the job, the attempt dropped.
+    /// The attempt could not be removed or completed.
     fn complete(
         &mut self,
         k: Attempt,
@@ -1054,9 +1070,7 @@ impl<W: Write> Worker<W> {
     ) -> io::Result<Option<f64>> {
         if self.closed.load(Ordering::Acquire) {
             self.attempts.drop(k)?;
-            return Err(io::Error::other(format!(
-                "the pipe ended during attempt {k}; its output is dropped"
-            )));
+            return Ok(None);
         }
         if bytes > self.room {
             let room = self.room;

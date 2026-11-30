@@ -83,7 +83,7 @@ pub(super) fn forecast_harvest(
     drop(middle);
     let lattices = sample
         .iter()
-        .filter_map(|relation| relation.special_q.as_ref().map(|q| q.prime))
+        .filter_map(|relation| relation.special_q.as_ref().map(|q| (q.prime, q.root)))
         .collect::<std::collections::HashSet<_>>()
         .len();
     let forecast = relation_target(parameters, bases, &sample, lattices).relations;
